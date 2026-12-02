@@ -15,7 +15,7 @@
 bl_info = {
     "name": "工作台快渲 (Workbench Quick Look)",
     "author": "WorkBuddy",
-    "version": (1, 6, 0),
+    "version": (1, 6, 1),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 (N) > 快渲",
     "description": "设好相机后直接出工作台风格的预览图/动画；全程不切换渲染引擎，Cycles 保持不动",
@@ -477,6 +477,23 @@ def _reset_preview_state():
     _PREVIEW["spaces"] = None
 
 
+def _clear_preview_flags():
+    """把随 .blend 存的 `preview_on` 归零。
+
+    `_reset_preview_state()` 只管运行时那份状态，而 `preview_on` 是**持久化**在场景上的：
+    开着预览保存文件后，下次打开时运行时已被清空、标志却还是 True —— 两者对不上。
+    以前是在 `Panel.draw()` 里顺手改回来，但绘制上下文禁止写 ID 数据，于是每次重绘都刷一条
+    AttributeError。现在改在这里一次性纠正。
+
+    ★ 只能在非绘制上下文调用（load_post handler / Operator）。
+    ★ 实测：写完 `bpy.data.is_dirty` 仍为 False，不会把刚打开的文件标脏。
+    """
+    for scene in bpy.data.scenes:
+        settings = getattr(scene, "wqr", None)
+        if settings is not None and settings.preview_on:
+            settings.preview_on = False
+
+
 # --------------------------------------------------------------------------
 # 参数
 # --------------------------------------------------------------------------
@@ -852,19 +869,25 @@ def _draw_render_box(layout, scene, settings):
 
 
 def _draw_preview_box(layout, scene, settings):
-    """实时预览开关 + 外观记忆状态。"""
+    """实时预览开关 + 外观记忆状态。
+
+    ★ 开关状态**只认运行时 `_PREVIEW["active"]`**，不读 `settings.preview_on`：
+    后者是随 .blend 存的持久值，换文件 / 撤销后会与运行时对不上。界面显示运行时真值，
+    既不会说谎，也保证 draw 永不写 ID（见 docs/问题记录/绘制上下文写ID.md）。
+    """
+    previewing = bool(_PREVIEW.get("active"))
     layout.separator()
     box = layout.box()
     col = box.column(align=True)
     col.scale_y = 1.25
     col.operator(
         "wqr.toggle_preview",
-        text=("停止预览（还原）" if settings.preview_on else "实时预览到视口"),
-        icon='RESTRICT_VIEW_OFF' if settings.preview_on else 'RESTRICT_VIEW_ON',
-        depress=settings.preview_on,
+        text=("停止预览（还原）" if previewing else "实时预览到视口"),
+        icon='RESTRICT_VIEW_OFF' if previewing else 'RESTRICT_VIEW_ON',
+        depress=previewing,
     )
     sub = box.column()
-    sub.enabled = settings.preview_on
+    sub.enabled = previewing
     _prop(sub, settings, "preview_camera", text="同时切到相机视角")
 
     sub = box.column()
@@ -879,7 +902,7 @@ def _draw_preview_box(layout, scene, settings):
 
     tip = box.column()
     tip.scale_y = 0.9
-    if settings.preview_on:
+    if previewing:
         tip.label(text="改下面的外观，视口立刻跟着变", icon='INFO')
     else:
         tip.label(text="关掉会还原场景外观，但会记住你调好的样子", icon='INFO')
@@ -956,12 +979,15 @@ class WQR_PT_panel(Panel):
         # 只写有差异的值，重复重绘不会互相触发死循环。
         # （工作台外观的内建属性挂不上 update 回调，只能借重绘时机同步；
         #   实测单次 0.0135 ms，占一帧预算 0.08%）
-        if settings.preview_on:
-            if _PREVIEW.get("active"):
-                _push_shading(scene)
-            else:
-                # 例如重开了一个旧文件：按钮状态和运行时状态对不上，纠正回来
-                settings.preview_on = False
+        #
+        # ★ draw 里绝不写 ID 数据（Scene / Object 等）：绘制上下文里 Blender 会把
+        #   rna_disallow_writes 置位，写 scene.* 当场抛 AttributeError
+        #   （"Writing to ID classes in this context is not allowed"）。
+        #   这里推的是 space.shading，它挂在 Screen 上，而 Screen / Window / Workspace
+        #   被 rna_id_write_error() 显式排除，所以这条推送是允许的。
+        #   状态纠正一律放 _on_file_load（handler 里写是合法的），别在这儿写。
+        if _PREVIEW.get("active"):
+            _push_shading(scene)
 
 
 # --------------------------------------------------------------------------
@@ -984,8 +1010,13 @@ _CLASSES = (
 
 @bpy.app.handlers.persistent
 def _on_file_load(*_args):
-    """换文件后预览状态会失真，直接作废（视口保持当时的样子，不再尝试还原）。"""
+    """换文件后预览状态会失真，直接作废（视口保持当时的样子，不再尝试还原）。
+
+    ★ `@persistent` 是必须的：非持久 handler 在文件加载过程中就被清掉，根本不会被调用
+      （实测：不加装饰器时本函数一次都没跑，`preview_on` 原样留 True）。
+    """
     _reset_preview_state()
+    _clear_preview_flags()
 
 
 def register():

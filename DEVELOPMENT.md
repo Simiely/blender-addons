@@ -68,6 +68,8 @@ blender-addons/
 │   ├── blender_ai_bridge.py             # 单文件 · AI 联调桥（socket 服务，随 Blender 自启）
 │   ├── sketchup_importer.zip            # 包目录 · 需解压 · 第三方修改版
 │   └── io_scene_max/                   # 包目录 · 第三方（Import MAX，含 blender_manifest.toml）
+├── tests/                     # 无头护栏（blender -b --python tests/xxx.py）
+│   └── test_guards.py         # 静态规则 + 实时预览状态回归
 └── docs/
     ├── 架构.md                # 工作台快渲的架构说明（数据流 / 分层 / 还原语义）
     ├── 技术债与重构计划.md     # 审计结论与受控重构记录（v1.6.0 已按此执行）
@@ -78,6 +80,7 @@ blender-addons/
         ├── 预览记忆-保存顺序与优先级.md
         ├── 外观参数-分散在两个Struct上.md
         ├── 腔体-两组系数预设.md
+        ├── 绘制上下文写ID.md
         ├── 无头测试-浮点断言.md
         └── 无头-视口可测性.md
 ```
@@ -89,7 +92,7 @@ blender-addons/
 
 | 插件 | 文件 | 版本 | 形态 | 状态 | 架构与实现 |
 |---|---|---|---|---|---|
-| **工作台快渲**<br>Workbench Quick Look | [`workbench_quick_render.py`](./addons/workbench_quick_render.py) | v1.6.0 | 单文件 | ✅ | [`docs/架构.md`](./docs/架构.md) |
+| **工作台快渲**<br>Workbench Quick Look | [`workbench_quick_render.py`](./addons/workbench_quick_render.py) | v1.6.1 | 单文件 | ✅ | [`docs/架构.md`](./docs/架构.md) |
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
@@ -104,7 +107,9 @@ blender-addons/
   **全程不切换渲染引擎**。三个按钮（看一眼 / 渲染当前帧 / 渲染动画）+ 一个「实时预览」开关 +
   **预览外观记忆**（含抗锯齿）+ 腔体预设 0.3。v1.6.0 做过一轮**受控重构**
   （渲染编排收敛 + 面板拆分），行为与 v1.5.0 完全一致，
-  审计与判据见 [`docs/技术债与重构计划.md`](./docs/技术债与重构计划.md)。
+  审计与判据见 [`docs/技术债与重构计划.md`](./docs/技术债与重构计划.md)；
+  v1.6.1 修掉「面板重绘写 Scene 属性」的老毛病（`draw` 内写 ID 自 2010 年起就被禁，
+  与 Blender 版本无关），详见 [`docs/问题记录/绘制上下文写ID.md`](./docs/问题记录/绘制上下文写ID.md)。
 
 - **对象轴与居中工具**：居中（自身+子集）/ 轴居中贴底 / 轴居中贴底并落地，均含子集、不限类型。
   关键设计是**只改原点、网格数据完全不动** —— 属于「整理」而非「变形」，
@@ -140,6 +145,7 @@ blender-addons/
 | [关预览再开，调好的外观被重置](./docs/问题记录/预览记忆-保存顺序与优先级.md) | 记忆要在还原前存，且优先级必须高于出厂预设 |
 | [「抗锯齿」记住了别的参数，它记不住](./docs/问题记录/外观参数-分散在两个Struct上.md) | 面板上的外观控件分属 `scene.display.shading` 与 `scene.display` 两个 Struct，要分别收集 |
 | [换 cavity 类型，预设值跳回旧数字](./docs/问题记录/腔体-两组系数预设.md) | 腔体有世界 / 屏幕两组系数，预设要一次全写 |
+| [面板每次重绘刷一条 AttributeError](./docs/问题记录/绘制上下文写ID.md) | `draw()` 里不许写 ID 数据（自 2010 年起，与版本无关）；状态纠正放 `load_post` |
 | [无头测试断言浮点属性永远失败](./docs/问题记录/无头测试-浮点断言.md) | RNA `FLOAT` 是 32 位，断言值要用可精确表示的十进制数 |
 | [无头下能不能测视口功能](./docs/问题记录/无头-视口可测性.md) | 能。`-b` 下仍有 window / screen，只有 OpenGL 渲染不行 |
 

@@ -4,6 +4,60 @@
 
 ---
 
+## workbench_quick_render v1.6.1（2026-12-02）
+
+**修复：面板每次重绘刷一条 `AttributeError`（绘制上下文写 ID）。**
+
+### 问题
+
+打开一个「存过档时实时预览还开着」的文件，控制台每次重绘刷一条：
+
+```
+File "...\workbench_quick_render.py", line 964, in draw
+    settings.preview_on = False
+AttributeError: Writing to ID classes in this context is not allowed: Scene
+```
+
+### 根因（不是版本兼容问题）
+
+`preview_on` 是**随 `.blend` 存**的场景属性。开着预览保存后，下次打开时：
+
+1. `load_post` 里 `_reset_preview_state()` 只清了运行时 `_PREVIEW`，**没清持久化的 `preview_on`**
+2. `Panel.draw()` 发现「标志说开着、运行时说没开」，就在绘制回调里把它改回来
+3. 而 `draw()` 一直是不许写 ID 的 —— Blender 的 `rna_disallow_writes` 从 2010 年起就在 `bpy_class_call` 里对非 Operator 回调置位，与 5.3 无关，5.3 的 Python API 变更日志也没有相关改动
+
+也就是说：**这个分支自 v1.1.0 加进来就违规**，只是只有当文件里留着 `preview_on = True` 时才会走到，所以潜伏了两个多月。
+
+### 修复
+
+- 新增 `_clear_preview_flags()`：把各场景的 `preview_on` 归零，由 `_on_file_load` 调用（handler 里写是合法的）。实测写完 `bpy.data.is_dirty` 仍为 `False`，不会把刚打开的文件标脏
+- `WQR_PT_panel.draw()` 删掉那个 `else` 分支 —— **draw 彻底只读**
+- `_draw_preview_box()` 的按钮文案 / 图标 / `depress` / 子控件启用状态改读运行时 `_PREVIEW["active"]`，不再读持久化标志。这样撤销把属性还原成 `True` 时界面也不会说谎
+
+### 为什么不采用「延迟执行」
+
+待办里记的方案 A 是 `bpy.app.timers.register(lambda: setattr(...))`。它能消掉报错，但状态依然不一致，每次重绘都可能再排一个定时器，属于治标。改成在 `load_post` 里一次性纠正，才是语义正确的位置。
+
+### 保持不变
+
+`_push_shading()` 仍在 draw 里执行。它写的是 `space.shading`，挂在 Screen 上，而 `rna_id_write_error()` 对 `ID_WM` / `ID_SCR` / `ID_WS` 是**显式放行**的 —— 与写 `Scene` 不是一回事。实测预览开启后连续 6 次重绘零报错。
+
+### 验证
+
+- **真实 GUI 重绘**（注册临时面板调用 `WQR_PT_panel.draw`，`wm.redraw_timer` 强制重绘）：
+  - v1.6.0：稳定复现同一条 `AttributeError`，重绘 6 次报 6 次
+  - v1.6.1：同样故障态下 6 次重绘**零报错**；预览开启状态下再 6 次，仍零报错
+- **端到端**：开着预览存档 → 重开文件 → `preview_on` 归零、`is_dirty` 为 `False`；开关预览一个来回，标志与运行时状态始终一致
+- **新增 `tests/test_guards.py`**：22 项全过。静态规则（无 BOM、`bl_info` 后空行、操作符均已登记、`draw`/`draw_header` 内不得写 ID）+ 运行时回归（换文件归零、多场景归零、按钮文案跟随运行时状态）
+- 反向验证：把静态护栏指向 v1.6.0，精确命中第 964 行；指向 v1.6.1 无命中
+
+### 说明
+
+- 无头模式**无法**触发真实绘制（`wm.redraw_timer` 的 `poll()` 在 `-b` 下失败），所以这类问题只能靠「静态规则 + 真 GUI 探针」两道关，不能靠 `blender -b` 跑测试
+- `@bpy.app.handlers.persistent` 是必须的：不加装饰器的 `load_post` 处理器在文件加载过程中就被清掉，实测一次都不会被调用
+
+---
+
 ## blender_ai_bridge v1.1.0（2026-10-29）
 
 **新增插件：AI 联调桥** —— 把 `blender-tips` 里的 9877 文本块桥做成常驻插件。

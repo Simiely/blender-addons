@@ -37,6 +37,14 @@
   这样做是为了把**唯一无法无头测试的那行调用**单独隔离出来 —— 抽成一个大函数反而会**扩大**不可测面积。
 - ★ **`_PREVIEW` 的 4 个字段只从 `_reset_preview_state()` 一处清空**，别在 `unregister` / 换文件 /
   打开失败各写一遍。往 `_PREVIEW` 加字段时**必须同步改这个函数**（漏改不报错，表现为残留旧快照）。
+- ★ **`draw()` / `draw_header()` 里绝不写 ID 数据**（`scene.*` / `object.*` / `bpy.data.*`）。
+  绘制上下文里 `rna_disallow_writes` 会置位，写 Scene 属性当场抛
+  `AttributeError: Writing to ID classes in this context is not allowed`，而且**每次重绘都刷一条**、
+  状态永远纠正不回来。判据看 `owner_id`：写的东西挂在 Scene / Object 上就不行。
+  这条**自 2010 年就有，与 Blender 版本无关**（别当成 5.x 兼容问题修）。
+  `space.shading` 挂在 Screen 上，而 `ID_SCR` / `ID_WM` / `ID_WS` 被 `rna_id_write_error()` 显式放行
+  —— 所以在 draw 里推视口外观是合法的。要纠正状态，放 `load_post` handler
+  （必须 `@persistent`，否则加载过程中就被清掉、根本不会被调用）或 Operator 里。
 - ★ **改代码前先量**：判断「要不要重构」不要凭感觉，跑 `analyze_arch.py`（AST 调用图）+ `radon cc/mi`
   + 重复度，并按三条判据决策（触发条件是否出现 / 改完能否被自动化接住 / 收益是「防未来」还是「解当下痛点」）。
   完整方法见技能 `python-arch-audit`，本仓库的例子见 [`docs/技术债与重构计划.md`](./docs/技术债与重构计划.md)。
@@ -81,6 +89,7 @@
 | **UI 标签是中文** | `bl_label` / `bl_category` / `bl_info["location"]` | 违反本仓库约定（`bl_category` 才是侧栏显示名，`bl_label` 只是窗口标题） |
 | **无本地绝对路径 / 凭据** | 搜 `C:\` `D:\` `/Users/` `ghp_` | 公开仓库红线 |
 | 无头能加载 | 见下方命令 | 装完才发现根本 import 不了 |
+| **`draw` 内无 ID 写** | `blender -b --python tests/test_guards.py`，或人工搜 `draw` 里的 `scene.` 赋值 | 每次重绘刷一条 `AttributeError`，状态永远纠正不回来 |
 
 ```bash
 # 语法检查（全部插件）
@@ -110,10 +119,17 @@ blender -b --python-expr "import addon_utils; addon_utils.enable('workbench_quic
 
 # 跑无头回归测试
 blender -b --python <测试脚本>
+
+# 仓库护栏：静态规则（draw 不写 ID / bl_info 空行 / 无 BOM / 操作符已登记）+ 预览状态回归
+blender -b --python tests/test_guards.py
 ```
 
 > 测试脚本要**自己把结果落盘**（`open(report.txt, 'w', encoding='utf-8')` 逐行 flush），
 > 不要指望 shell 重定向抓输出。
+>
+> **`draw()` 里的问题无头测不出来**：`wm.redraw_timer` 在 `-b` 下 `poll()` 会失败。
+> 这类问题靠 `tests/test_guards.py` 的静态规则挡，必要时另开真 GUI 探针
+> （注册临时面板 → 在它的 `draw` 里调用被测 `draw` → `wm.redraw_timer` 强制重绘）。
 
 ## 详细规则（按需 @引用）
 

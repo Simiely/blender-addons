@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-02 · workbench_quick_render v1.6.1（commit `0ab9280`）
+> 📌 **文档基线**：2026-12-02 · workbench_quick_render v1.6.1 + 架构「已知限制」（commit `c3b407d`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈

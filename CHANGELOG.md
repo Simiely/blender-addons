@@ -55,6 +55,9 @@ AttributeError: Writing to ID classes in this context is not allowed: Scene
 
 - 无头模式**无法**触发真实绘制（`wm.redraw_timer` 的 `poll()` 在 `-b` 下失败），所以这类问题只能靠「静态规则 + 真 GUI 探针」两道关，不能靠 `blender -b` 跑测试
 - `@bpy.app.handlers.persistent` 是必须的：不加装饰器的 `load_post` 处理器在文件加载过程中就被清掉，实测一次都不会被调用
+- 文档：[`docs/架构.md`](./docs/架构.md) 第 1 条机制改写为「draw 只读 + 推送只写 `space.shading`」，
+  并新增「已知限制」表（多场景快照错位 / 撤销被推回 / 只在重绘时同步 / 依赖 Screen 放行），
+  明确标为「知道就行，暂不修」——避免下次被当成新 bug 重查
 
 ---
 

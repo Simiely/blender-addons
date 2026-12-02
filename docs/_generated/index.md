@@ -25,6 +25,7 @@ related: []
 | [架构说明 · 工作台快渲](../架构.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 | [插件装好了，偏好设置里却找不到](../问题记录/插件扫描不到-bl_info空行.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 | [换了 cavity 类型，预设值就跳回旧数字](../问题记录/腔体-两组系数预设.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
+| [面板 draw 里写场景属性，每次重绘刷一条 AttributeError](../问题记录/绘制上下文写ID.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 | [无头测试断言浮点属性永远失败](../问题记录/无头测试-浮点断言.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 | [无头 -b 模式下能不能测视口相关的功能](../问题记录/无头-视口可测性.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
@@ -45,6 +46,7 @@ related: []
 | `docs.architecture` | [架构说明 · 工作台快渲](../架构.md) | explanation | note | active |
 | `docs.issues.bl-info-blank-line` | [插件装好了，偏好设置里却找不到](../问题记录/插件扫描不到-bl_info空行.md) | explanation | note | active |
 | `docs.issues.cavity-preset-groups` | [换了 cavity 类型，预设值就跳回旧数字](../问题记录/腔体-两组系数预设.md) | explanation | note | active |
+| `docs.issues.draw-write-id` | [面板 draw 里写场景属性，每次重绘刷一条 AttributeError](../问题记录/绘制上下文写ID.md) | explanation | note | active |
 | `docs.issues.headless-float-assert` | [无头测试断言浮点属性永远失败](../问题记录/无头测试-浮点断言.md) | explanation | note | active |
 | `docs.issues.headless-viewport` | [无头 -b 模式下能不能测视口相关的功能](../问题记录/无头-视口可测性.md) | explanation | note | active |
 | `docs.issues.preview-enum-restore` | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | explanation | note | active |

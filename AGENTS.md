@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-03 · workbench_quick_render v1.6.2 + 默认输出目录/日期文件名（commit `5993b90`）
+> 📌 **文档基线**：2026-12-03 · repo-kit 2.10.0 / spec 3.0.0 + workbench_quick_render v1.6.2（commit `4e5db1c`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈

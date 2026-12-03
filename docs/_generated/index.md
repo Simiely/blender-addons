@@ -18,11 +18,18 @@ related: []
 
 ## 按 type
 
+### reference
+
+| 页面 | kind | status | owner | tier | source |
+|---|---|---|---|---|---|
+| [知识总结 · Blender 插件技术事实与不变量](../知识总结.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
+
 ### explanation
 
 | 页面 | kind | status | owner | tier | source |
 |---|---|---|---|---|---|
 | [架构说明 · 工作台快渲](../架构.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
+| [经验总结 · Blender 插件失败模式与做法](../经验总结.md) | note | active | @simiely | normal | `CHANGELOG.md` |
 
 ## Reports
 
@@ -49,6 +56,8 @@ related: []
 | id | 标题 | type | kind | status |
 |---|---|---|---|---|
 | `docs.architecture` | [架构说明 · 工作台快渲](../架构.md) | explanation | note | active |
+| `docs.experience-summary` | [经验总结 · Blender 插件失败模式与做法](../经验总结.md) | explanation | note | active |
+| `docs.knowledge-summary` | [知识总结 · Blender 插件技术事实与不变量](../知识总结.md) | reference | note | active |
 | `docs.tech-debt` | [技术债与重构计划 · workbench_quick_render](../技术债与重构计划.md) | explanation | report | active |
 | `pitfall.bl-info-blank-line` | [插件装好了，偏好设置里却找不到](../问题记录/插件扫描不到-bl_info空行.md) | explanation | pitfall | resolved |
 | `pitfall.cavity-preset-groups` | [换了 cavity 类型，预设值就跳回旧数字](../问题记录/腔体-两组系数预设.md) | explanation | pitfall | resolved |

@@ -1,15 +1,28 @@
 ---
-id: "docs.issues.bl-info-blank-line"
+id: "pitfall.bl-info-blank-line"
 title: "插件装好了，偏好设置里却找不到"
 summary: "bl_info 后紧跟多行 docstring，快速扫描器截出未闭合三引号，addon_utils 不收录该插件。"
 type: "explanation"
-kind: "note"
-status: "active"
+kind: "pitfall"
+status: "resolved"
 owner: "@simiely"
 topics: ["development"]
 source_type: "code"
 source: "addons/workbench_quick_render.py"
-last_reviewed: "2026-10-29"
+last_reviewed: "2026-12-03"
+symptom: "插件文件已经放进 addons 目录，但偏好设置里完全找不到；addon_utils.enable() 却可能仍返回成功。"
+cause: "Blender 快速扫描器从 bl_info 往下读到第一个空行就停，再把截出的片段 ast.parse；bl_info 后紧跟多行 docstring 时会截成未闭合三引号，扫描失败，插件不进入模块列表。"
+detect: "用 [m.__name__ for m in addon_utils.modules()] 检查目标模块是否存在；不要只用 addon_utils.enable() 判断，扫描失败时它仍可能成功。"
+avoid: "bl_info 字典后立刻空一行；说明文字写成 # 注释放在 bl_info 前面，不要写成紧随其后的 docstring。"
+recover: "补上 bl_info 与后续代码之间的空行，把说明改成前置注释；重载脚本后确认 addon_utils.modules() 能扫到目标模块。"
+applies_to: ["docs.architecture"]
+severity: "high"
+scope: "general"
+triggers:
+  - "when_writing: 新增或重命名 Blender 插件、调整 bl_info 时"
+  - "before_task: 插件不出现在偏好设置列表时"
+symptoms: ["插件列表里没有该插件", "addon_utils 扫不到模块但 enable 仍成功"]
+silence: "silent"
 related: []
 ---
 

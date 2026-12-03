@@ -1,15 +1,27 @@
 ---
-id: "docs.issues.draw-write-id"
+id: "pitfall.draw-write-id"
 title: "面板 draw 里写场景属性，每次重绘刷一条 AttributeError"
 summary: "draw 上下文禁止写 ID 数据（自 2010 年起，与 Blender 版本无关）；状态纠正应放 load_post 或 Operator。"
 type: "explanation"
-kind: "note"
-status: "active"
+kind: "pitfall"
+status: "resolved"
 owner: "@simiely"
 topics: ["development"]
 source_type: "code"
 source: "addons/workbench_quick_render.py"
-last_reviewed: "2026-12-02"
+last_reviewed: "2026-12-03"
+symptom: "打开预览仍开着的 .blend 后，面板每次重绘都刷 AttributeError: Writing to ID classes in this context is not allowed，状态也纠正不回来。"
+cause: "preview_on 是随 .blend 保存的 Scene 属性，运行时 _PREVIEW 在换文件时清空；draw() 试图改回 Scene 属性，但 draw 回调禁止写 ID 数据。"
+detect: "在 draw / draw_header 内搜索对 bpy.*、context.*、scene.*、settings.* 的赋值；tests/test_guards.py 已有静态规则，真 GUI 用临时面板加 wm.redraw_timer 强制重绘观察控制台。"
+avoid: "draw 只读；状态纠正放 load_post handler 或 Operator。按钮文案、图标、depress、启用状态读运行时状态，不读持久化标志。"
+recover: "把状态纠正搬到 _on_file_load() 并加 @bpy.app.handlers.persistent；删除 draw 内的写 ID 分支；用静态规则和真 GUI 探针回归。"
+applies_to: ["docs.architecture"]
+severity: "medium"
+scope: "general"
+triggers:
+  - "when_writing: 修改 Panel.draw、draw_header 或写场景属性时"
+symptoms: ["每次重绘控制台刷 AttributeError", "面板状态与运行时状态不一致"]
+silence: "error"
 related: []
 ---
 

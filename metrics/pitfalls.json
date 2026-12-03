@@ -1,0 +1,56 @@
+{
+  "pitfall.bl-info-blank-line": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.draw-write-id": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.cavity-preset-groups": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.shading-antialiasing": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.headless-viewport": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.headless-float-assert": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.preview-enum-restore": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.preview-restore-order": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.preview-snapshot-order": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  }
+}

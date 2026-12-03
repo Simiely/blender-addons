@@ -1,15 +1,27 @@
 ---
-id: "docs.issues.shading-antialiasing"
+id: "pitfall.shading-antialiasing"
 title: "面板上的「抗锯齿」，别的参数能记住，它记住不了"
 summary: "「抗锯齿」在 scene.display 本体而非 shading 上，记忆/还原只扫 shading，所以被漏掉。"
 type: "explanation"
-kind: "note"
-status: "active"
+kind: "pitfall"
+status: "resolved"
 owner: "@simiely"
 topics: ["development"]
 source_type: "code"
 source: "addons/workbench_quick_render.py"
-last_reviewed: "2026-10-29"
+last_reviewed: "2026-12-03"
+symptom: "抗锯齿调完关预览再开就回原值，其他 16 项外观都能记住；面板上看不出差别。"
+cause: "抗锯齿 render_aa 挂在 scene.display（SceneDisplay）本体，不在 scene.display.shading（View3DShading）上；记忆/还原只收集 shading 属性，所以漏掉。"
+detect: "分别 hasattr(scene.display, 'render_aa') 与 hasattr(scene.display.shading, 'render_aa')；检查 _SHADING_ATTRS / _DISPLAY_ATTRS 是否覆盖该属性。"
+avoid: "新增外观控件前先确认属性挂在哪个 Struct；收集清单显式维护，不要遍历 shading 全部属性；记忆结构变更要兼容旧格式。"
+recover: "把外观拆成 shading/display 两层快照与还原（v1.5.0），render_aa 进 _DISPLAY_ATTRS；测试覆盖“存进去”和“写回来”两侧。"
+applies_to: ["docs.architecture"]
+severity: "medium"
+scope: "project:blender-addons"
+triggers:
+  - "when_writing: 新增外观参数或修改快照字段清单时"
+symptoms: ["抗锯齿设置关预览后丢失", "外观记忆漏掉某个参数"]
+silence: "silent"
 related: []
 ---
 

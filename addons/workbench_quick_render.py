@@ -15,7 +15,7 @@
 bl_info = {
     "name": "工作台快渲 (Workbench Quick Look)",
     "author": "WorkBuddy",
-    "version": (1, 6, 1),
+    "version": (1, 6, 2),
     "blender": (4, 0, 0),
     "location": "3D 视图 > 侧栏 (N) > 快渲",
     "description": "设好相机后直接出工作台风格的预览图/动画；全程不切换渲染引擎，Cycles 保持不动",
@@ -38,7 +38,15 @@ from bpy.props import (
 from bpy.types import Operator, Panel, PropertyGroup
 
 PANEL_CATEGORY = "快渲"
-DEFAULT_DIR = "//output/快渲/"
+DEFAULT_DIR = "//output/"
+DEFAULT_FILE_NAME = time.strftime("%Y_%m_%d_")
+# 旧默认值只用于一次性迁移；只认精确匹配，不碰用户自定义。
+_LEGACY_DIR = "//output/快渲/"
+_LEGACY_FILE_NAMES = ("", "快渲", "快渲_")
+# Blender 4.5+ 才支持该选项；旧版保持原行为，避免注册时报未知选项。
+_OUTPUT_DIR_OPTIONS = (
+    {'PATH_SUPPORTS_BLEND_RELATIVE'} if bpy.app.version >= (4, 5, 0) else set()
+)
 
 # 视口 shading 与 scene.display.shading 共有的属性（两侧都有才同步）
 _SHADING_ATTRS = (
@@ -85,6 +93,19 @@ def _out_dir(scene):
     if not raw.endswith(("/", "\\")):
         raw += "/"
     return bpy.path.abspath(raw)
+
+
+def _migrate_output_defaults():
+    """旧默认值一次性迁移；只认精确旧值，不碰用户自定义。"""
+    for scene in bpy.data.scenes:
+        settings = getattr(scene, "wqr", None)
+        if settings is None or settings.output_defaults_migrated:
+            continue
+        if settings.output_dir == _LEGACY_DIR:
+            settings.output_dir = DEFAULT_DIR
+        if settings.file_name in _LEGACY_FILE_NAMES:
+            settings.file_name = DEFAULT_FILE_NAME
+        settings.output_defaults_migrated = True
 
 
 def _set_image_format(image_settings, video):
@@ -511,12 +532,14 @@ class WQR_Properties(PropertyGroup):
         description="支持 // 开头的相对路径（相对 .blend 所在目录）",
         default=DEFAULT_DIR,
         subtype='DIR_PATH',
+        options=_OUTPUT_DIR_OPTIONS,
     )
     file_name: StringProperty(
         name="文件名",
         description="MP4 存成 <文件名>.mp4；PNG 序列存成 <文件名>_0001.png（结尾的 _ 会自动去掉）",
-        default="快渲",
+        default=DEFAULT_FILE_NAME,
     )
+    output_defaults_migrated: BoolProperty(default=False)
     anim_format: EnumProperty(
         name="动画格式",
         items=[
@@ -1017,6 +1040,7 @@ def _on_file_load(*_args):
     """
     _reset_preview_state()
     _clear_preview_flags()
+    _migrate_output_defaults()
 
 
 def register():

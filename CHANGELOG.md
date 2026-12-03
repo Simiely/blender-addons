@@ -4,6 +4,19 @@
 
 ---
 
+## workbench_quick_render v1.6.2（2026-12-03）
+
+**调整：默认输出目录与文件名。**
+
+- 输出目录默认 `//output/快渲/` → `//output/`。
+- 输出目录属性在 Blender 4.5+ 启用 `PATH_SUPPORTS_BLEND_RELATIVE`，
+  `//` 路径不再报 “does not support blend relative” 警告。
+- 文件名默认 `快渲` → 当天日期 `YYYY_MM_DD_`（如 `2026_12_03_`）；
+  PNG 序列仍为 `<文件名>_0001.png`，MP4 为 `<文件名>.mp4`。
+- 旧文件里精确匹配旧默认的 `output_dir` / `file_name` 在打开时一次性迁移；
+  用户自定义值不动。
+- `bl_info["version"]` 1.6.1 → 1.6.2。
+
 ## workbench_quick_render v1.6.1（2026-12-02）
 
 **修复：面板每次重绘刷一条 `AttributeError`（绘制上下文写 ID）。**

@@ -12,6 +12,7 @@
 """
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -162,6 +163,28 @@ def _button_text(mod, settings, active):
     return None
 
 
+def test_output_defaults(mod):
+    scene = bpy.context.scene
+    scene.wqr.output_dir = "//output/快渲/"
+    scene.wqr.file_name = "快渲"
+    scene.wqr.output_defaults_migrated = False
+    mod._migrate_output_defaults()
+    check("旧输出目录迁移到 //output/", scene.wqr.output_dir == "//output/")
+    check("旧文件名迁移到当日日期", scene.wqr.file_name == mod.DEFAULT_FILE_NAME)
+    check(
+        "默认文件名格式 YYYY_MM_DD_",
+        bool(re.fullmatch(r"\d{4}_\d{2}_\d{2}_", mod.DEFAULT_FILE_NAME)),
+        mod.DEFAULT_FILE_NAME,
+    )
+
+    scene.wqr.output_dir = "//renders/"
+    scene.wqr.file_name = "shot"
+    scene.wqr.output_defaults_migrated = False
+    mod._migrate_output_defaults()
+    check("自定义输出目录不被迁移", scene.wqr.output_dir == "//renders/")
+    check("自定义文件名不被迁移", scene.wqr.file_name == "shot")
+
+
 def test_runtime():
     state = addon_utils.check(TARGET)
     if not state[1]:
@@ -179,6 +202,8 @@ def test_runtime():
     mod._clear_preview_flags()
     check("多个场景一起归零", extra.wqr.preview_on is False)
     bpy.data.scenes.remove(extra)
+
+    test_output_defaults(mod)
 
     check(
         "面板按钮：未预览时显示开启文案",

@@ -92,7 +92,7 @@ blender-addons/
 
 | 插件 | 文件 | 版本 | 形态 | 状态 | 架构与实现 |
 |---|---|---|---|---|---|
-| **工作台快渲**<br>Workbench Quick Look | [`workbench_quick_render.py`](./addons/workbench_quick_render.py) | v1.6.1 | 单文件 | ✅ | [`docs/架构.md`](./docs/架构.md) |
+| **工作台快渲**<br>Workbench Quick Look | [`workbench_quick_render.py`](./addons/workbench_quick_render.py) | v1.6.2 | 单文件 | ✅ | [`docs/架构.md`](./docs/架构.md) |
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |

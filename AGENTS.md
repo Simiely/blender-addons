@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.3（commit `4e963b1`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.4（commit `1136655`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -11,7 +11,7 @@
 - **单文件 legacy addon**（完整 `bl_info`，不用 `blender_manifest.toml`）
 - 交付路径：`addons/<插件名>.py`，**文件名 = 模块名**（`workbench_quick_render.py` → `workbench_quick_render`）
 - **粒子控制台有「生成区」**：`cherrivalier_particle_panel.py` 里
-  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1272 行是
+  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1334 行是
   `tools/export_nodes.py` 的产物，**勿手改**。改了节点树就重跑导出器（只替换这一段）
 - **唯一例外（包目录形态 · 第三方）**：`addons/sketchup_importer.zip` 与 `addons/io_scene_max/` 都是**第三方插件**，
   不适用上面「单文件」两条。`sketchup_importer.zip`（含 cp37~cp314 多版 `.pyd` + `SketchUpAPI.dll`）需 `.gitignore` 里的
@@ -82,6 +82,26 @@
   `space.shading` 挂在 Screen 上，而 `ID_SCR` / `ID_WM` / `ID_WS` 被 `rna_id_write_error()` 显式放行
   —— 所以在 draw 里推视口外观是合法的。要纠正状态，放 `load_post` handler
   （必须 `@persistent`，否则加载过程中就被清掉、根本不会被调用）或 Operator 里。
+- ★ **生成区改动的正确姿势**：不要凭印象手写节点代码。在无头 Blender 里
+  `m.build_nodes()` 建树 → 用 API 加/改节点 → 调 `export_nodes.build_code()` 导出到临时文件 →
+  与现有生成区 diff，**确认差异只落在预期 hunk** 再合入。完整重跑导出器会把
+  `interface.items_tree` 的 OUTPUT socket 排到 INPUT 前面（顺序变了但输入索引不变），
+  产生一大片无关 diff；取需要的 hunk 更稳。
+- ★ **归一化参数用驱动表达式，不要加除法节点**：面板给 0~100 的百分比，
+  driver 表达式写 `v / 100` 就能直接得到 0~1 系数，省 2 个节点、少一处索引依赖。
+  `install_drivers()` 会按元组里的表达式原样写入，别忘在测试里断言表达式。
+- ★ **旧工程的节点树可能和生成区不一致**：用户工程经过多次手工修复，实测
+  `NG_CoreFX` 只有 26 节点（生成区是 28），缺 `出界判定` / `删除出界粒子`，
+  粒子靠缩放到 0 消失。迁移函数必须**按节点名取、缺了才补、不假设树完整**，
+  并且只改自己那条链路；别把「生成区应有的节点」当成迁移前置条件。
+- ★ **`DepsgraphObjectInstance` 出了迭代器就失效**：`[i for i in dg.object_instances ...]`
+  存下来再取 `i.matrix_world` 会抛
+  `ReferenceError: StructRNA of type DepsgraphObjectInstance has been removed`。
+  计数、取 scale 必须在**同一个 for 循环里**一次算完。
+- ★ **热升级运行中的 addon 模块**：`importlib.reload` 前先用旧模块的 `unregister()`
+  注销旧类 / 旧定时器 / 旧 `load_post`，reload 后再 `register()`，
+  否则 `bpy.types` 里残留旧面板类，且 `unregister()` 里比对的是新函数对象、摘不掉旧 handler。
+  热改 `SCALE_UI` 之类的常量会被 0.5 秒定时器按模块常量刷回，必须同时改模块。
 - ★ **改代码前先量**：判断「要不要重构」不要凭感觉，跑 `analyze_arch.py`（AST 调用图）+ `radon cc/mi`
   + 重复度，并按三条判据决策（触发条件是否出现 / 改完能否被自动化接住 / 收益是「防未来」还是「解当下痛点」）。
   完整方法见技能 `python-arch-audit`，本仓库的例子见 [`docs/技术债与重构计划.md`](./docs/技术债与重构计划.md)。

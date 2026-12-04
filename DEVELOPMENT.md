@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.3 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.4 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -131,10 +131,10 @@ blender-addons/
 - **SketchUp Importer**：导入 `.skp`。官方插件在 Blender 5.x 上的兼容问题已修复，
   包内含 cp37~cp314 多版 `.pyd`。**非自研**，是第三方插件的兼容修改版。
 
-- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（11 项分 6 组，
+- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（14 项分 6 组，
   单/双列）、阻尼滑块（面板 0–100 映射节点 0–0.005，改后由去抖定时器自动应用）、
   发射模式菜单、缓存烘焙（体积预估内联 + 超 0.5 GB 二次确认），空文件可一键初始化整套系统。
-  **实现要点**：主体是 149 个几何节点，单文件带不了资产包，所以把节点树翻译成 1272 行
+  **实现要点**：主体是 156 个几何节点，单文件带不了资产包，所以把节点树翻译成 1334 行
   Python（`tools/export_nodes.py` 生成，位于 `# ==== BEGIN/END GENERATED` 之间），
   初始化时用 `nodes.new()` 重建，与原节点树求值完全等价。
   三个必须记住的坑：① 组节点要先赋 `node_tree` 再设 inputs；② 模拟区必须
@@ -155,6 +155,15 @@ blender-addons/
   补自定义属性 UI 元数据让滑块可拖；实测 0.01–4× 严格线性，10× 起因出界删除偏离。
   给现有节点组加参数**别往 interface 中间插 socket**（驱动索引会全错位），
   用独立 Value 节点 + driver。
+  v2.5.4 起**边界可内收 + 噪波化**：在 `外部距离 → 区域淡出.Value` 之间插 7 个节点，
+  把 Value 换成 `外部距离 + (内收 + 噪波) × 杀死距离`，即
+  `区域淡出 = clamp(1 - k*d - u - a*(2*noise-1), 0, 1)`；
+  `u/a` 由 0~100 的面板参数经 driver 表达式 `v / 100` 归一化，随 `1/k` 自动缩放。
+  噪波取粒子位置的 3D Noise Texture，`噪波缩放` 驱动它的 Scale 输入。
+  `ensure_boundary_noise()` 幂等迁移挂在统一入口 `ensure_emit_scale()` 上，
+  默认 0/0/5 时附加距离恒为 0，旧工程加载后画面不变。
+  实测 k=5 / f100：21734 → 内收 60 = 19536 → 内收 100 = 0 个实例，
+  平均尺寸 0.006876 → 0.002879。
   实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；

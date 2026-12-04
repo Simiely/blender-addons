@@ -9,7 +9,7 @@
 覆盖
 ----
 初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼
-→ 发射量缩放 → 发射模式 → 布局 → 跑帧求值 → 收尾清理
+→ 发射量缩放 → 速度系数任意值 → 发射模式 → 布局 → 跑帧求值 → 收尾清理
 
 注意
 ----
@@ -116,6 +116,37 @@ def run():
     c[m.SCALE_KEY] = 1.0
     c.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
+
+    # v2.5.1：速度系数任意正数，操作符不再把 2% 夹成 5%
+    rna_scale = bpy.ops.cpc.set_time_scale.get_rna_type().properties["scale"]
+    if not check("操作符无 0.05 硬下限", rna_scale.hard_min < 0.001,
+                 round(rna_scale.hard_min, 6)):
+        fails.append("scale_min")
+    if not check("操作符无 4.0 硬上限", rna_scale.hard_max > 10.0,
+                 round(rna_scale.hard_max, 2)):
+        fails.append("scale_max")
+    bpy.ops.cpc.set_time_scale(scale=0.02)
+    if not check("2% 按钮真正写 0.02", abs(c[m.SCALE_KEY] - 0.02) < 1e-6, c[m.SCALE_KEY]):
+        fails.append("btn_2pct")
+    bpy.ops.cpc.set_time_scale(scale=10.0)
+    if not check("10 倍不被夹", abs(c[m.SCALE_KEY] - 10.0) < 1e-6, c[m.SCALE_KEY]):
+        fails.append("btn_10x")
+    before = c[m.SCALE_KEY]
+    ok_neg, msg_neg = m.set_time_scale(-1.0)
+    if not check("非正数被拒且属性不变",
+                 (not ok_neg) and c[m.SCALE_KEY] == before, msg_neg):
+        fails.append("nonpositive")
+    ok_zero, msg_zero = m.set_time_scale(0.0)
+    if not check("0 被拒且属性不变",
+                 (not ok_zero) and c[m.SCALE_KEY] == before, msg_zero):
+        fails.append("zero")
+    ui = c.id_properties_ui(m.SCALE_KEY).as_dict()
+    if not check("速度滑块 UI 元数据已迁移",
+                 ui.get("soft_max") == 4.0 and ui.get("precision") == 4
+                 and ui.get("min", 1e9) <= 2e-6
+                 and abs(float(ui.get("default", 0.0)) - 1.0) < 1e-6, ui):
+        fails.append("scale_ui")
+    bpy.ops.cpc.set_time_scale(scale=1.0)
 
     log("=== 5. 阻尼 ===")
     c["运动_空气阻力"] = 10.0

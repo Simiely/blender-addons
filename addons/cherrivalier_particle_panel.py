@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 0),
+    "version": (2, 5, 1),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -99,6 +99,16 @@ TIME_STEPS = (
 SCALE_KEY = "运动_时间缩放"
 SCALE_NODE = "缩放系数"
 GROUP_INNER = "简易粒子系统"  # 系数节点在子组里，驱动要挂在子组上
+
+# 速度系数的自定义属性 UI 元数据。原本没设，Blender 给的是 ±3.4e38 软范围，
+# 滑块根本没法拖。这里只限「非正」（min=1e-6），上限放到 1e6 让手输任意正数；
+# soft_max 只影响滑块拖动范围，不影响直接输入的值。
+SCALE_UI = {
+    "min": 1e-6, "max": 1e6,
+    "soft_min": 0.0, "soft_max": 4.0,
+    "step": 0.01, "precision": 4, "default": 1.0,
+    "description": "速度系数：<1 减速 / 1 原速 / >1 加速；可输入任意正数，位移与发射量同步缩放",
+}
 
 # 驱动表达式里除主变量外还需要注入的变量（名字 → 控制器属性）
 # 目前只有密度用到 scale：发射量随时间缩放一起变，避免慢放堆积
@@ -512,12 +522,35 @@ def time_scale():
     return v if v > 0 else 1.0
 
 
+def ensure_scale_ui():
+    """旧工程迁移：给速度系数补自定义属性 UI 元数据（滑块能拖、手输不被夹）。
+
+    幂等：元数据已是目标值就直接返回。定时器每 0.5 秒调一次，只做一次 dict 比较。
+    """
+    c = ctrl()
+    if not c or SCALE_KEY not in c.keys():
+        return False
+    try:
+        d = c.id_properties_ui(SCALE_KEY).as_dict()
+        if (d.get("soft_max") == SCALE_UI["soft_max"]
+                and d.get("precision") == SCALE_UI["precision"]
+                and abs(float(d.get("default", 0.0)) - SCALE_UI["default"]) < 1e-6):
+            return True
+        c.id_properties_ui(SCALE_KEY).update(**SCALE_UI)
+        return True
+    except Exception as ex:
+        log("速度系数 UI 元数据设置失败:", ex)
+        return False
+
+
 def ensure_emit_scale():
     """旧工程迁移：密度驱动挂上 scale 变量，让发射量随整体放慢一起缩放。
 
     幂等：变量已在就直接返回。纯内存检查，定时器每 0.5 秒调一次没有开销。
     这样旧工程不用重建系统、不用手改驱动，加载新插件后自动获得 v2.5.0 行为。
+    v2.5.1 起顺带补速度系数滑块的 UI 元数据（同一个迁移入口，覆盖所有调用点）。
     """
+    ensure_scale_ui()
     ng = node_group()
     c = ctrl()
     if not ng or not c or not ng.animation_data:
@@ -542,15 +575,22 @@ def ensure_emit_scale():
 
 
 def set_time_scale(scale):
-    """只改系数，不碰 fps / 帧数 / 任何接口"""
+    """只改系数，不碰 fps / 帧数 / 任何接口。数学上任意正实数都成立，这里只挡非正数。"""
     c = ctrl()
     if c is None:
         return False, "找不到 %s" % CTRL_NAME
     try:
+        v = float(scale)
+    except (TypeError, ValueError):
+        return False, "速度系数必须是正数"
+    # driver 读的是原始属性：0 / 负数会让密度变成非正数，发射行为无意义
+    if not (v > 0):
+        return False, "速度系数必须 > 0（0 或负数会让发射量变成非正数）"
+    try:
         ensure_emit_scale()
     except Exception as ex:
         log("密度驱动迁移失败:", ex)
-    c[SCALE_KEY] = float(scale)
+    c[SCALE_KEY] = v
     c.update_tag(refresh={'DATA'})
     invalidate_bake_state()
     return True, "整体放慢 → %s（位移与发射量同步缩放；需清缓存重算）" % _slow_label()
@@ -570,7 +610,7 @@ def _slow_label():
 # 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
 # 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
 DAMP_DEBOUNCE = 0.8
-TIMER_VER = 4
+TIMER_VER = 5
 TIMER_NS = "cherrivalier_damp_ver"
 _damp_state = {"last": 0.0, "stamp": 0.0, "done": 0.0}
 
@@ -2110,6 +2150,10 @@ def build_system():
     except Exception as ex:
         log("阻尼初始化失败:", ex)
     try:
+        ensure_scale_ui()
+    except Exception as ex:
+        log("速度系数 UI 初始化失败:", ex)
+    try:
         bpy.context.view_layer.objects.active = ctrl_ob
     except Exception:
         pass
@@ -2248,7 +2292,8 @@ class CPC_OT_set_time_scale(bpy.types.Operator):
     bl_label = "整体放慢"
     bl_description = "整体降速：每帧位移与发射量按同一系数缩放，参数不变；改完要清缓存"
     bl_options = {'REGISTER', 'UNDO'}
-    scale: FloatProperty(default=1.0, min=0.05, max=4.0)
+    # 不设 min/max：系数是纯乘性数学量，任意正数都成立（旧版 min=0.05 把 2% 按钮夹成 5%）
+    scale: FloatProperty(default=1.0)
 
     def execute(self, context):
         ok, msg = set_time_scale(self.scale)
@@ -2595,6 +2640,7 @@ def _slow_box(layout):
         op.scale = scale
     box.label(text="当前：%s" % _slow_label(), icon='CHECKMARK')
     box.label(text="位移与发射量同步缩放，粒子不会堆积", icon='BLANK1')
+    box.label(text="备注：速度可手输任意正数，<1 减速 / >1 加速（须 >0）", icon='INFO')
     box.label(text="轨迹形状不变，只是整体变慢；改完要清缓存", icon='BLANK1')
 
 

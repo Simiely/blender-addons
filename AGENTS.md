@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.7（commit `1b2161c`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.8（commit `089b784`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -16,6 +16,25 @@
 - **唯一例外（包目录形态 · 第三方）**：`addons/sketchup_importer.zip` 与 `addons/io_scene_max/` 都是**第三方插件**，
   不适用上面「单文件」两条。`sketchup_importer.zip`（含 cp37~cp314 多版 `.pyd` + `SketchUpAPI.dll`）需 `.gitignore` 里的
   `!addons/sketchup_importer.zip` 放行才能进仓；`io_scene_max/`（Import MAX，含 `blender_manifest.toml`）是官方扩展包目录，无需放行。
+
+## 粒子控制台的引用规则（v2.5.8 起，`tests/test_guards.py` 强制）
+
+插件是 3500 行单文件（41% 是生成区），真正的风险不在"代码乱"，在**样板重复**和
+**规范只写在注释里**。这四条有自动挡板，改之前先读：
+
+1. **页面取参数只准引用具名常量**（`BOUNDARY_ITEMS` / `FORCE_ITEMS` …）。
+   禁止 `GROUPS[i]` / `GROUPS[-1]` 之类位置下标 —— 往列表加一组就静默顶掉别的页面。
+2. **设 UI 元数据 / 挂属性驱动 / 幂等连线**只准走 `_set_prop_ui` /
+   `_add_prop_driver` / `_relink`。禁止再手抄 `driver_add` 样板
+   （历史上抄过 4 份、UI 样板 3 份）。
+3. **旧工程迁移只准挂 `ensure_migrations()` 一个入口**；各 `ensure_*` 只做自己的事、
+   **互相之间不得调用**。新增迁移在总入口加一行即可全覆盖。
+   历史教训：v2.5.1~v2.5.5 把新迁移塞进 `ensure_emit_scale()`，它就名不副实了
+   （名字是"发射缩放"，实际当总入口用），加参数组时容易漏覆盖。
+4. **面板层零 IO**、**生成区勿手改**（重跑 `tools/export_nodes.py`）。
+
+跑法：`python tests/test_guards.py`（不依赖 Blender）。另有
+`tests/_audit_tangle.py` 做重复度/体量体检，重构前先量。
 
 ## 关键坑（务必先读，都是代码里看不出来的）
 

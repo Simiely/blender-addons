@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.4.0 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.0 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -146,6 +146,11 @@ blender-addons/
   另有「整体放慢」：子组内 SCALE 节点直接缩放每帧位移（滑块 0.02–1.0 + 5 档按钮），
   实测位移与系数严格线性（`位移 = 1.221 + 1.014 × 系数`，1.22 是发射盘初始分布），
   任意倍率、没有上限 —— v2.3.0 的 fps 方案（上限 1.9x）已移除。
+  v2.5.0 起**发射量与位移共用同一个系数**：外层密度驱动表达式 `v * scale`，
+  `scale` 作为第二个 `SINGLE_PROP` 变量绑到 `["运动_时间缩放"]`，
+  否则粒子走得慢却照常出生会堆积；实测 0.1 / 0.02 档 f30 实例数
+  正好是 1.0 档的 0.100 / 0.020 倍。旧工程由幂等的 `ensure_emit_scale()`
+  在 `register()` / `load_post` / 定时器 / 设系数时自动补变量，不用重建系统。
   给现有节点组加参数**别往 interface 中间插 socket**（驱动索引会全错位），
   用独立 Value 节点 + driver。
   实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。

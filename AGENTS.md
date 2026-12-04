@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.4.1（commit `dc86a3a`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.0（commit `419fa71`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -33,6 +33,13 @@
   插进已有 socket 中间，**所有按索引寻址的驱动全部错位**（密度写进错误参数，且不报错）。
   加参数走独立 `ShaderNodeValue` 节点 + driver，不动 interface。
   事故实录见 CHANGELOG v2.4.0。
+- ★ **driver 表达式引用的每个变量都要显式 `.variables.new()`**：把表达式改成 `v * scale`
+  却只建了 `v`，driver 会静默失效（密度停在旧值，界面不报错）。表达式和变量表必须一起维护；
+  插件用 `EXTRA_DRIVER_VARS` 按表达式里出现的名字自动注入，别手写死一条分支。
+- **对旧工程的迁移函数必须幂等**：挂在 `register()` / `load_post` / 定时器上的迁移会被反复调用。
+  先查「变量是否已存在」再改，否则会重复加变量、或把表达式叠成 `v * scale * scale`。
+  另注意 `bpy.app.driver_namespace` 在加载 `.blend` 时会清空，定时器要用 `load_post` 补版本号
+  并让旧版本定时器按版本号自注销。
 
 - ★ **`bl_info` 后面必须紧跟一个空行**。Blender 的快速扫描器从 `bl_info` 往下读，**读到第一个空行就停**，再 `ast.parse` 一遍。若紧跟多行 docstring，会被截成三引号未闭合 → 语法错误 → **插件根本不出现在偏好设置列表里**（但 `addon_utils.enable()` 依然成功，极具迷惑性）。说明文字一律用 `#` 注释写在 `bl_info` **前面**。
 - ★ **脚本文件绝不能带 BOM**。会炸 `SyntaxError: invalid non-printable character U+FEFF`。

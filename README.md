@@ -16,7 +16,7 @@
 | 4 | **SketchUp Importer** | 导入 `.skp` 模型到 Blender。**第三方插件的 5.x 兼容修改版**（上游 fork：[`Simiely/Sketchup_Importer`](https://github.com/Simiely/Sketchup_Importer) ← [`RedHaloStudio/Sketchup_Importer`](https://github.com/RedHaloStudio/Sketchup_Importer)），含 cp37~cp314 多版二进制 | v0.27.0 | 2.80+ | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) ⚠️ **需解压** |
 | 5 | **Import MAX**<br>Import Autodesk MAX | 导入 `.max`（Autodesk 3ds Max）场景：网格 + 材质，第三方插件的 Blender 4.2+ 兼容版 | v1.9.2 | 4.2+ | [`io_scene_max/`](./addons/io_scene_max) ⚠️ **包目录·第三方** |
 | 6 | **AI 联调桥**<br>AI Bridge | 常驻 socket 桥：AI agent（WorkBuddy / 脚本）直连 Blender 执行 Python。**随 Blender 自启、端口可切换、侧栏显示连接/执行状态、操作日志写入文本块**；协议兼容 `blender-tips` 的 `send.py` | v1.1.0 | 4.2+ | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) |
-| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 参数预设 / 发射模式 / 缓存烘焙；空文件可一键初始化整套系统 | v2.0.0 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
+| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢；纯代码一键重建整套节点树，无资产包依赖 | v2.5.0 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
 
 > **状态说明**：✅ 稳定可用　⚠️ **包目录形态**（SketchUp Importer 需解压；Import MAX 是扩展包目录，
 > 安装方式与单文件插件不同，见下文）
@@ -143,24 +143,30 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
 ### 6. Cherrivalier 粒子控制台（Cherrivalier Particle Console）
 
 **它解决的问题**：粒子系统的参数散在几何节点编辑器里 —— 改密度要点进节点、调阻尼要记
-`0.0005` 这种数、清缓存还得回时间轴。这个面板把 11 个参数、阻尼、发射方式、缓存烘焙
-收到一个侧栏里，并且**能在一个空文件里从零建出整套系统**。
+`0.0005` 这种数、清缓存还得回时间轴。这个面板把 11 个参数、阻尼、发射方式、整体放慢、
+缓存烘焙收到一个侧栏里，并且**能在一个空文件里从零建出整套系统**（纯代码重建节点树，
+不依赖 `.blend` 资产包或文本块）。
 
 1. 装好后 3D 视口按 `N` → 侧栏 **「粒子」** → 看到 **`Cherrivalier 粒子`** 即已加载
-2. **空文件起步**：① 面板顶部会出现「初始化粒子系统」，点一下建出 4 个节点组、粒子载体、
-   4 个控制部件（发射圆盘 / 显示区域 / 发射方向 / 参数控制器）、12 条参数驱动与实例小球（约 80 ms）
-3. **日常调参**：选中 `CTRL_粒子参数` → 改密度 / 初速度 → 点「应用阻尼并清缓存」
-   → **从第 0 帧**播放看效果
+2. **空文件起步**：面板顶部会出现「初始化粒子系统」，点一下建出 4 个节点组、粒子载体、
+   4 个控制部件（发射圆盘 / 显示区域 / 发射方向 / 参数控制器）、13 条参数驱动
+   （12 条外层 + 1 条挂在子组）与实例小球（约 80 ms）
+3. **日常调参**：选中 `CTRL_粒子参数` → 改密度 / 初速度 → **从第 0 帧**播放看效果。
+   阻尼改动由去抖定时器自动写入节点并清缓存，不需要手动「应用」
 4. **阻尼**：面板刻度 `0–100`，内部映射到节点 `0–0.005`。`0` 匀速、`10` 约 240 帧减速到 5%、
    `40+` 百帧内刹停。**阻尼不省时间** —— 想让粒子快速铺开必须同时提高初速度
-5. **烘焙**：只在需要时间轴跳帧时做。必须**从第 0 帧起烤**（从中间起烤会让所有帧错位且不报错），
+5. **整体放慢**：滑块 `0.02–1.0` + 五档按钮（100% / 50% / 25% / 10% / 2%）。
+   子组里的 SCALE 节点缩放**每帧位移**，密度驱动同步乘上同一系数缩放**发射量**，
+   所以慢放时粒子不会堆积；场景 fps 与帧范围不变，任意倍率、没有上限。
+   `运动_时间缩放` 可以直接 K 关键帧（改完清缓存、回 0 帧连续播放）
+6. **烘焙**：只在需要时间轴跳帧时做。必须**从第 0 帧起烤**（从中间起烤会让所有帧错位且不报错），
    区间外不续算；体积预估 `密度 × 0.157 GB × 帧数 / 1080`，超 0.5 GB 会先确认
 
 > **模拟缓存不会因为改参数失效** —— 不点清缓存，看到的永远是旧画面。这是 Simulation Zone
-> 的硬性行为，不是插件 bug。
+> 的硬性行为，不是插件 bug。磁盘烘焙缓存不是运行必需，K 关键帧反而不要烘焙锁死结果。
 >
-> 面板上没有 `0/1` 数值框：布局是 `单列 / 双列` 按钮、发射模式是下拉菜单、
-> 阻尼是四档按钮、烘焙是状态化按钮。
+> 面板上没有 `0/1` 数值框：布局是 `单列 / 双列` 互斥按钮、发射模式是下拉菜单、
+> 阻尼是滑块（自动应用）、整体放慢是滑块 + 五档、烘焙是状态化按钮（旁边显示预估体积）。
 >
 > 兼容 **Blender 5.3+**（依赖 `Socket.type == 'VALUE'` 与 `SimulationInput.pair_with_output()`）。
 
@@ -190,7 +196,7 @@ blender-addons/
 ├── tools/             # 维护工具（不参与 Blender 加载）
 │   └── export_nodes.py          # 节点树 → Python 代码导出器
 └── tests/             # 无头回归
-    └── test_cherrivalier.py     # 粒子控制台 22 项
+    └── test_cherrivalier.py     # 粒子控制台 27 项
 ```
 
 ## 文档规范

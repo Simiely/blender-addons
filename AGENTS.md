@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.1（commit `2e8dd25`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.2（commit `10f3b86`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -43,6 +43,11 @@
 - **自定义属性要显式设 `id_properties_ui()`**：不设时 Blender 给的 soft_min/soft_max 是
   `±3.4e38`，`prop(..., slider=True)` 根本拖不动，`default` 还是 `0.0`（重置成默认值会把系统打到异常状态）。
   旧工程靠幂等迁移补元数据，判据要包含 `default`，否则已迁移过的工程不会刷新。
+- ★ **UI 元数据迁移会覆盖你手工改的显示设置**：`ensure_scale_ui()` 每 0.5 秒按
+  `SCALE_UI` 默认值刷新速度系数的 `id_properties_ui()`（含 `precision`）。
+  只在工程里把精度改成 2 位，回读时会发现它**静默变回默认值**。要改显示，必须同时改插件常量；
+  迁移函数的幂等判据也要把 `precision` 算进去，否则已迁移过的工程不会刷新。
+  测试别写死 `precision == 4`，改成读常量。
 - **对旧工程的迁移函数必须幂等**：挂在 `register()` / `load_post` / 定时器上的迁移会被反复调用。
   先查「变量是否已存在」再改，否则会重复加变量、或把表达式叠成 `v * scale * scale`。
   另注意 `bpy.app.driver_namespace` 在加载 `.blend` 时会清空，定时器要用 `load_post` 补版本号

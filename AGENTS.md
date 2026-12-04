@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.3.0（commit `2e60d67`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.4.0（commit `4ca8bd1`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -11,7 +11,7 @@
 - **单文件 legacy addon**（完整 `bl_info`，不用 `blender_manifest.toml`）
 - 交付路径：`addons/<插件名>.py`，**文件名 = 模块名**（`workbench_quick_render.py` → `workbench_quick_render`）
 - **粒子控制台有「生成区」**：`cherrivalier_particle_panel.py` 里
-  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1241 行是
+  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1272 行是
   `tools/export_nodes.py` 的产物，**勿手改**。改了节点树就重跑导出器（只替换这一段）
 - **唯一例外（包目录形态 · 第三方）**：`addons/sketchup_importer.zip` 与 `addons/io_scene_max/` 都是**第三方插件**，
   不适用上面「单文件」两条。`sketchup_importer.zip`（含 cp37~cp314 多版 `.pyd` + `SketchUpAPI.dll`）需 `.gitignore` 里的
@@ -29,6 +29,10 @@
   **节点数、连线数、接口全对，求值却恒为 0**。把节点树翻译成代码的工具，枚举一律无条件导出。
 - **float socket 的 `.type` 是 `'VALUE'` 不是 `'FLOAT'`**：按 `'FLOAT'` 过滤会漏掉密度、
   生命周期、半径等**全部**浮点默认值，症状是「节点都在、参数全是默认值」。
+- ★ **给现有节点组加参数，别往 interface 中间插 socket**：`interface.new_socket(..., insert_index=N)`
+  插进已有 socket 中间，**所有按索引寻址的驱动全部错位**（密度写进错误参数，且不报错）。
+  加参数走独立 `ShaderNodeValue` 节点 + driver，不动 interface。
+  事故实录见 CHANGELOG v2.4.0。
 
 - ★ **`bl_info` 后面必须紧跟一个空行**。Blender 的快速扫描器从 `bl_info` 往下读，**读到第一个空行就停**，再 `ast.parse` 一遍。若紧跟多行 docstring，会被截成三引号未闭合 → 语法错误 → **插件根本不出现在偏好设置列表里**（但 `addon_utils.enable()` 依然成功，极具迷惑性）。说明文字一律用 `#` 注释写在 `bl_info` **前面**。
 - ★ **脚本文件绝不能带 BOM**。会炸 `SyntaxError: invalid non-printable character U+FEFF`。

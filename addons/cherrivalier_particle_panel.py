@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 0),
+    "version": (2, 1),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
@@ -1511,7 +1511,7 @@ def build_nodes():
     ng.links.new(ng.nodes['Instance on Points'].outputs[0], ng.nodes['Switch.002'].inputs[1])
     ng.links.new(ng.nodes['Switch.002'].outputs[0], ng.nodes['Group Output'].inputs[0])
     ng.links.new(ng.nodes['Group Input'].outputs[6], ng.nodes['Switch.002'].inputs[0])
-    # ---- NG_CoreFX（26 节点）----
+    # ---- NG_CoreFX（28 节点）----
     ng = bpy.data.node_groups.new('NG_CoreFX', 'GeometryNodeTree')
     out['NG_CoreFX'] = ng
     s = ng.interface.new_socket('几何数据', in_out='OUTPUT', socket_type='NodeSocketGeometry')
@@ -1533,7 +1533,7 @@ def build_nodes():
     n.node_tree = out['简易粒子系统']
     n.inputs[1].default_value = True
     n.inputs[2].default_value = False
-    n.inputs[3].default_value = 500.0
+    n.inputs[3].default_value = 100.0
     n.inputs[4].default_value = 133
     n.inputs[5].default_value = 0
     n.inputs[6].default_value = 1000
@@ -1728,11 +1728,24 @@ def build_nodes():
     n.inputs[9].default_value = [0.0, 0.0, 0.0]
     n.inputs[10].default_value = [1.0, 1.0, 1.0]
     n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = '出界判定'
+    n.location = (-170.0, 80.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'LESS_THAN'
+    n.data_type = 'FLOAT'
+    n.mode = 'ELEMENT'
+    n.inputs[1].default_value = 0.019999999552965164
+    n = ng.nodes.new('GeometryNodeDeleteGeometry')
+    n.name = '删除出界粒子'
+    n.location = (50.0, 80.0)
+    n.warning_propagation = 'ALL'
+    n.mode = 'ALL'
+    n.domain = 'POINT'
     ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['矢量运算'].inputs[0])
     ng.links.new(ng.nodes['合并 XYZ'].outputs[0], ng.nodes['矢量运算'].inputs[1])
     ng.links.new(ng.nodes['矢量运算'].outputs[0], ng.nodes['矢量运算.001'].inputs[0])
     ng.links.new(ng.nodes['矢量运算.001'].outputs[0], ng.nodes['矢量运算.002'].inputs[0])
-    ng.links.new(ng.nodes['简易粒子系统'].outputs[0], ng.nodes['物体实例化'].inputs[0])
     ng.links.new(ng.nodes['尺寸随机'].outputs[0], ng.nodes['尺寸映射'].inputs[0])
     ng.links.new(ng.nodes['尺寸映射'].outputs[0], ng.nodes['尺寸×区域'].inputs[0])
     ng.links.new(ng.nodes['尺寸×区域'].outputs[0], ng.nodes['物体实例化'].inputs[3])
@@ -1755,6 +1768,10 @@ def build_nodes():
     ng.links.new(ng.nodes['区域淡出'].outputs[0], ng.nodes['尺寸×区域'].inputs[1])
     ng.links.new(ng.nodes['物体实例化'].outputs[0], ng.nodes['组输出'].inputs[0])
     ng.links.new(ng.nodes['物体信息'].outputs[4], ng.nodes['简易粒子系统'].inputs[0])
+    ng.links.new(ng.nodes['区域淡出'].outputs[0], ng.nodes['出界判定'].inputs[0])
+    ng.links.new(ng.nodes['出界判定'].outputs[0], ng.nodes['删除出界粒子'].inputs[1])
+    ng.links.new(ng.nodes['简易粒子系统'].outputs[0], ng.nodes['删除出界粒子'].inputs[0])
+    ng.links.new(ng.nodes['删除出界粒子'].outputs[0], ng.nodes['物体实例化'].inputs[0])
     return out
 
 # ==== END GENERATED ====

@@ -142,6 +142,8 @@ blender-addons/
   的 RNA 默认是 `GEOMETRY`、实际 new 出来是 `FLOAT`，跳过会静默退化 ——
   结构全对但求值恒 0）。面板 `draw` 零 IO：`is_baked` 先读内存态，探盘只 `scandir`
   首条目并按 mtime 缓存（实测 0.053 ms/次）。
+  **出界粒子在实例化前被删**（`区域淡出 < 0.02 → Delete Geometry`），
+  实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；
   菜单路径 文件 → 导入 → Autodesk MAX (.max)。非自研，是 nrgsille 的 io_scene_max v1.9.2 兼容版。

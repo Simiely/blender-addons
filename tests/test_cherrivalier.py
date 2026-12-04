@@ -142,10 +142,13 @@ def run():
         fails.append("zero")
     ui = c.id_properties_ui(m.SCALE_KEY).as_dict()
     if not check("速度滑块 UI 元数据已迁移",
-                 ui.get("soft_max") == 4.0 and ui.get("precision") == 4
+                 ui.get("soft_max") == 4.0 and ui.get("precision") == m.SCALE_UI["precision"]
                  and ui.get("min", 1e9) <= 2e-6
                  and abs(float(ui.get("default", 0.0)) - 1.0) < 1e-6, ui):
         fails.append("scale_ui")
+    if not check("面板数值精度最多 2 位", m.SCALE_UI["precision"] <= 2,
+                 m.SCALE_UI["precision"]):
+        fails.append("precision")
     bpy.ops.cpc.set_time_scale(scale=1.0)
 
     log("=== 5. 阻尼 ===")

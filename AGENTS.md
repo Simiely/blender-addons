@@ -1,20 +1,34 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-03 · repo-kit 2.10.0 / spec 3.0.0 + workbench_quick_render v1.6.2（commit `09cdd49`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.0.0（commit `__COMMIT__`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
 
 - Blender **2.80 ~ 5.x**（验证环境：Blender 5.2.2 LTS，内置 Python 3.13）
-  - 各插件的**最低版本看自己的 `bl_info["blender"]`**：快渲 4.0+、居中 2.93+、排序器 3.0+、联调桥 4.2+
+  - 各插件的**最低版本看自己的 `bl_info["blender"]`**：快渲 4.0+、居中 2.93+、排序器 3.0+、联调桥 4.2+、粒子控制台 5.3+
 - 自研插件：纯 Python + Blender 内置 `bpy` / `mathutils`；**无任何第三方依赖**
 - **单文件 legacy addon**（完整 `bl_info`，不用 `blender_manifest.toml`）
 - 交付路径：`addons/<插件名>.py`，**文件名 = 模块名**（`workbench_quick_render.py` → `workbench_quick_render`）
+- **粒子控制台有「生成区」**：`cherrivalier_particle_panel.py` 里
+  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1241 行是
+  `tools/export_nodes.py` 的产物，**勿手改**。改了节点树就重跑导出器（只替换这一段）
 - **唯一例外（包目录形态 · 第三方）**：`addons/sketchup_importer.zip` 与 `addons/io_scene_max/` 都是**第三方插件**，
   不适用上面「单文件」两条。`sketchup_importer.zip`（含 cp37~cp314 多版 `.pyd` + `SketchUpAPI.dll`）需 `.gitignore` 里的
   `!addons/sketchup_importer.zip` 放行才能进仓；`io_scene_max/`（Import MAX，含 `blender_manifest.toml`）是官方扩展包目录，无需放行。
 
 ## 关键坑（务必先读，都是代码里看不出来的）
+
+- ★ **组节点必须先赋 `node_tree` 再设 inputs**：新建的 `GeometryNodeGroup` 在没挂组时
+  `inputs` 为空（size 0），直接设值抛 `IndexError`。用 API 建节点树还要注意组之间的依赖顺序。
+- ★ **模拟区必须显式 `pair_with_output()`**：新建 `GeometryNodeSimulationInput` 未配对时
+  `inputs` 为空，建完 `GeometryNodeSimulationOutput` 也**不会自动配对**，
+  整个 Simulation Zone 失效但**不报错**。
+- ★ **枚举属性不能按 RNA 默认值过滤**：`Switch.input_type` 的 RNA 默认是 `'GEOMETRY'`，
+  但 `nodes.new()` 实际给 `'FLOAT'`。按「等于默认就跳过」导出，枚举会静默退化 ——
+  **节点数、连线数、接口全对，求值却恒为 0**。把节点树翻译成代码的工具，枚举一律无条件导出。
+- **float socket 的 `.type` 是 `'VALUE'` 不是 `'FLOAT'`**：按 `'FLOAT'` 过滤会漏掉密度、
+  生命周期、半径等**全部**浮点默认值，症状是「节点都在、参数全是默认值」。
 
 - ★ **`bl_info` 后面必须紧跟一个空行**。Blender 的快速扫描器从 `bl_info` 往下读，**读到第一个空行就停**，再 `ast.parse` 一遍。若紧跟多行 docstring，会被截成三引号未闭合 → 语法错误 → **插件根本不出现在偏好设置列表里**（但 `addon_utils.enable()` 依然成功，极具迷惑性）。说明文字一律用 `#` 注释写在 `bl_info` **前面**。
 - ★ **脚本文件绝不能带 BOM**。会炸 `SyntaxError: invalid non-printable character U+FEFF`。

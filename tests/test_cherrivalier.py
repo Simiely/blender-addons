@@ -1,0 +1,223 @@
+"""Cherrivalier 粒子控制台 · 无头回归测试
+
+用法
+----
+    blender -b --python tests/test_cherrivalier.py
+
+结果同时打印并写入 `tests/_report_cherrivalier.txt`（自落盘，不依赖 shell 重定向）。
+
+覆盖
+----
+初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼 → 预设
+→ 发射模式 → 布局 → 跑帧求值 → 收尾清理
+
+注意
+----
+- 全部在新建的空文件里跑（`read_homefile(use_empty=True)`），不动任何工程
+- 断言值用二进制可精确表示的数（0.25/0.5/1.5），避免 float32 误差
+"""
+
+import os
+import sys
+
+import bpy
+
+REPORT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_report_cherrivalier.txt")
+_lines = []
+
+
+def log(msg):
+    print(msg)
+    _lines.append(msg)
+
+
+def check(name, cond, extra=""):
+    tag = "  OK   " if cond else "  FAIL "
+    log(tag + name + (("  |  " + str(extra)) if extra else ""))
+    return bool(cond)
+
+
+def run():
+    import addon_utils
+    import cherrivalier_particle_panel as m
+
+    fails = []
+
+    # 干净环境
+    bpy.ops.wm.read_homefile(use_empty=True)
+    log("=== 1. 空场景基线 ===")
+    if not check("node_group() 为 None", m.node_group() is None):
+        fails.append("baseline")
+    if not check("check_sockets 返回空", m.check_sockets() == []):
+        fails.append("baseline")
+    if not check("carrier() 为 None", m.carrier() is None):
+        fails.append("baseline")
+
+    log("=== 2. 一键初始化 ===")
+    ok, msg = m.build_system()
+    if not check("build_system 成功", ok, msg):
+        fails.append("build")
+        return fails
+    created = [o.name for o in bpy.data.objects if o.name.startswith(("CTRL_", "CoreFX_", "GEO_"))]
+    if not check("创建 6 个对象", len(created) == 6, created):
+        fails.append("objects")
+    if not check("无 .001 重名", not [n for n in created if ".001" in n]):
+        fails.append("dup")
+    if not check("4 个节点组", len(bpy.data.node_groups) == 4,
+                 sorted(g.name for g in bpy.data.node_groups)):
+        fails.append("ng")
+    ng = m.node_group()
+    drv = len(ng.animation_data.drivers) if ng and ng.animation_data else 0
+    if not check("12 条驱动", drv == 12, drv):
+        fails.append("drivers")
+    if not check("重复初始化被拒", m.build_system()[0] is False):
+        fails.append("idempotent")
+
+    log("=== 3. socket 校验 ===")
+    problems = m.check_sockets()
+    if not check("无错位", problems == [], problems):
+        fails.append("sockets")
+
+    log("=== 4. 参数驱动生效 ===")
+    c = m.ctrl()
+    node = ng.nodes["简易粒子系统"]
+    c["形状_密度"] = 200.0
+    c.update_tag()
+    bpy.context.view_layer.update()
+    if not check("密度 200 -> socket 200", abs(node.inputs[3].default_value - 200.0) < 1e-4,
+                 node.inputs[3].default_value):
+        fails.append("driver")
+
+    log("=== 5. 阻尼 ===")
+    c["运动_空气阻力"] = 10.0
+    m.apply_damping()
+    sock = m.socket_of("空气阻力")
+    if not check("面板 10 -> socket 0.0005", abs(sock.default_value - 0.0005) < 1e-9,
+                 sock.default_value):
+        fails.append("damp")
+    if not check("帧数估算 ≈ 240", abs(m.damp_frames() - 240) < 1, round(m.damp_frames(), 1)):
+        fails.append("damp_frames")
+    c["运动_空气阻力"] = 0.0
+    m.apply_damping()
+
+    log("=== 6. 参数预设 ===")
+    c["形状_密度"] = 500.0
+    if not check("保存预设", "FINISHED" in bpy.ops.cpc.preset_save(slot="1")):
+        fails.append("preset_save")
+    c["形状_密度"] = 999.0
+    if not check("读取预设", "FINISHED" in bpy.ops.cpc.preset_load(slot="1")):
+        fails.append("preset_load")
+    if not check("密度回到 500", abs(c["形状_密度"] - 500.0) < 1e-4, c["形状_密度"]):
+        fails.append("preset_value")
+    if not check("空槽被拒", "CANCELLED" in bpy.ops.cpc.preset_load(slot="3")):
+        fails.append("preset_empty")
+
+    log("=== 7. 发射模式 / 布局 ===")
+    em = m.socket_of(m.EMIT_SOCKET)
+    vol = m.socket_of(m.VOL_SOCKET)
+    if check("体积发射写入", "FINISHED" in bpy.ops.cpc.set_emit_mode(mode="VOLUME")):
+        if not check("体积: emit=True vol=True",
+                     bool(em.default_value) is True and bool(vol.default_value) is True):
+            fails.append("emit_volume")
+    if check("表面发射写入", "FINISHED" in bpy.ops.cpc.set_emit_mode(mode="SURFACE")):
+        if not check("表面: emit=True vol=False",
+                     bool(em.default_value) is True and bool(vol.default_value) is False):
+            fails.append("emit_surface")
+    if not check("布局切换", "FINISHED" in bpy.ops.cpc.set_layout(two_col=False)
+                 and "FINISHED" in bpy.ops.cpc.set_layout(two_col=True)):
+        fails.append("layout")
+
+    log("=== 8. 求值 ===")
+    sc = bpy.context.scene
+    sc.frame_set(0)
+    bpy.context.view_layer.update()
+    for f in range(1, 31):
+        sc.frame_set(f)
+        bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    ob = bpy.data.objects[m.CARRIER_NAME]
+    n = sum(1 for i in dg.object_instances
+            if i.is_instance and i.parent and i.parent.original == ob)
+    if not check("30 帧有粒子", n > 10000, n):
+        fails.append("eval")
+
+    log("=== 9. 面板绘制（假 layout 冒烟）===")
+    class _Op:
+        name = ""
+        kind = ""
+        value = 0.0
+        slot = ""
+        two_col = True
+        mode = ""
+
+    class _L:
+        def __getattr__(self, k):
+            return lambda *a, **kw: _L()
+
+        def split(self, factor=0.5, align=False):
+            return _L()
+
+        def box(self):
+            return _L()
+
+        def column(self, align=False):
+            return _L()
+
+        def row(self, align=True):
+            return _L()
+
+        def progress(self, **kw):
+            return None
+
+        def operator(self, *a, **kw):
+            return _Op()
+
+        def menu(self, *a, **kw):
+            return _L()
+
+    class _D:
+        layout = _L()
+
+    bad = 0
+    for nm in (m.CTRL_NAME, m.EMITTER, m.REGION, m.DIRECTION, m.CARRIER_NAME):
+        bpy.context.view_layer.objects.active = bpy.data.objects[nm]
+        for pn in ("CPC_PT_add", "CPC_PT_params"):
+            try:
+                getattr(bpy.types, pn).draw(_D(), bpy.context)
+            except Exception as ex:
+                bad += 1
+                log("    draw 异常 %s / %s: %s" % (nm, pn, ex))
+    if not check("10 次绘制无异常", bad == 0):
+        fails.append("draw")
+
+    log("=== 10. 清理 ===")
+    try:
+        m.clear_cache()
+        check("清缓存", True)
+    except Exception as ex:
+        check("清缓存", False, ex)
+        fails.append("clear")
+
+    return fails
+
+
+def main():
+    try:
+        fails = run()
+    except Exception as ex:
+        import traceback
+        traceback.print_exc()
+        _lines.append("EXCEPTION: %s" % ex)
+        fails = ["exception"]
+
+    log("")
+    log("结果: %s" % ("全部通过" if not fails else "失败 %d 项 %s" % (len(fails), fails)))
+    with open(REPORT, "w", encoding="utf-8") as f:
+        f.write("\n".join(_lines))
+    print("报告已写入 %s" % REPORT)
+    sys.exit(0 if not fails else 1)
+
+
+if __name__ == "__main__":
+    main()

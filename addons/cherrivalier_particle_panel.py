@@ -1,0 +1,2670 @@
+bl_info = {
+    "name": "Cherrivalier 粒子控制台",
+    "author": "Cherrivalier🐟",
+    "version": (2, 0),
+    "blender": (5, 3, 0),
+    "location": "3D 视图 > 侧边栏 > 粒子",
+    "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
+    "category": "Object",
+}
+
+# ------------------------------------------------------------------
+# 本文件既是 Blender addon，也作为 .blend 文本块（use_module=True）运行。
+#
+# 分层约定（改代码时请遵守）：
+#   ① 配置   名称表、参数表、socket 名 —— 参数表 GROUPS 是唯一来源
+#   ② 访问   取对象 / 取节点组 / 按名字取 socket
+#   ③ 状态   只读判断（是否已烘焙、签名、进度）；允许缓存，由动作层失效
+#   ④ 动作   烘焙 / 清缓存 / 写参数 / 绑定 / 新建
+#   ⑤ 操作符 只做包装，不写业务逻辑
+#   ⑥ 面板   只读状态层 + 渲染，禁止任何 IO（os / frame_set / bpy.ops）
+#   ⑦ 注册   类列表、定时器、启动校验
+# ------------------------------------------------------------------
+
+import bpy
+import json
+import os
+from bpy.props import StringProperty, FloatProperty, BoolProperty
+
+# ------------------------------------------------------------------
+CTRL_NAME = "CTRL_粒子参数"
+CARRIER_NAME = "CoreFX_粒子"
+MOD_NAME = "CoreFX"
+NG_NAME = "NG_CoreFX"
+GROUP_NODE = "简易粒子系统"
+OUT_NODE = "组输出"
+COLL_NAME = "粒子系统"
+SIG_KEY = "烘焙_状态签名"
+
+EMITTER = "CTRL_发射圆盘"
+DIRECTION = "CTRL_发射方向"
+REGION = "CTRL_显示区域"
+
+# 节点组里承载引用对象的节点名
+NODE_EMITTER = "物体信息"
+NODE_REGION = "OI_显示区域"
+NODE_DIRECTION = "物体信息.001"
+
+GROUPS = [
+    ("形状", [("形状_密度", "密度"), ("形状_生命周期", "生命周期"),
+              ("形状_随机种子", "随机种子")]),
+    ("尺寸", [("形状_最小尺寸", "最小尺寸"), ("形状_最大尺寸", "最大尺寸")]),
+    ("运动", [("运动_初速度", "初速度"), ("运动_随机初速度", "随机初速度")]),
+    ("阻尼", [("运动_空气阻力", "空气阻力")]),
+    ("时间", [("时间_起始帧", "起始帧"), ("时间_结束帧", "结束帧")]),
+    ("边界", [("边界_杀死强度", "杀死强度")]),
+]
+
+# 参数表是唯一来源：面板显示和缓存签名都从这里推导
+SIG_KEYS = [key for _title, _items in GROUPS for key, _label in _items]
+
+# 阻尼：面板 0..100 → 节点组 0..0.005（实测 0.02 以上就完全刹停，有效区间极窄）
+DAMP_KEY = "运动_空气阻力"
+DAMP_STEP = 20000.0
+DAMP_NAME = "空气阻力"
+
+# socket 一律按名字取。这里只是"期望位置"，用于启动校验，不参与绑定。
+EXPECTED_SOCKETS = {
+    "密度": 3, "随机种": 4, "起始帧": 5, "结束帧": 6, "生命周期": 7,
+    "初速度矢量（恒定）": 9, DAMP_NAME: 16,
+}
+
+# 烘焙体积超过这个值就弹二次确认（GB）
+BAKECONFIRM_GB = 0.5
+# 参数预设要保存的键
+PRESET_KEYS = SIG_KEYS + ["烘焙_起始帧", "烘焙_结束帧"]
+PRESET_SLOTS = ("1", "2", "3")
+# 阻尼快捷档位：(面板值, 按钮文字)
+DAMP_PRESETS = ((0.0, "关"), (5.0, "弱"), (10.0, "中"), (30.0, "强"))
+
+# 发射模式：(key, 菜单文字, 发射体/毛发, 在体积中散布)
+EMIT_MODES = (
+    ("SURFACE", "表面发射", True, False),
+    ("VOLUME", "体积发射", True, True),
+    ("HAIR", "毛发 / 曲线", False, False),
+)
+EMIT_SOCKET = "发射体/毛发"
+VOL_SOCKET = "在体积中散布"
+
+# ---- 从零搭建系统所需的规格（纯代码，无资产依赖）----
+BALL_OBJ = "GEO_粒子小球"
+
+# 参数 → 驱动的绑定规格：(属性名, 节点路径, 变量名, 表达式)
+DRIVER_SPECS = (
+    ("形状_密度", 'nodes["简易粒子系统"].inputs[3].default_value', "v", "v"),
+    ("形状_生命周期", 'nodes["简易粒子系统"].inputs[7].default_value', "v", "v"),
+    ("形状_随机种子", 'nodes["简易粒子系统"].inputs[4].default_value', "v", "v"),
+    ("运动_初速度", 'nodes["矢量运算.002"].inputs[3].default_value', "v", "v"),
+    ("时间_起始帧", 'nodes["简易粒子系统"].inputs[5].default_value', "v", "v"),
+    ("时间_结束帧", 'nodes["简易粒子系统"].inputs[6].default_value', "v", "v"),
+    ("形状_随机种子", 'nodes["尺寸随机"].inputs[3].default_value', "v", "v + 37"),
+    ("形状_最小尺寸", 'nodes["尺寸映射"].inputs[3].default_value', "val", "val"),
+    ("形状_最大尺寸", 'nodes["尺寸映射"].inputs[4].default_value', "val", "val"),
+    ("形状_随机种子", 'nodes["速度随机"].inputs[3].default_value', "v", "v + 73"),
+    ("运动_随机初速度", 'nodes["随机速度幅度"].inputs[3].default_value', "v", "v"),
+    ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v"),
+)
+
+DEFAULT_PARAMS = {
+    "形状_密度": 500.0,
+    "形状_生命周期": 1000.0,
+    "形状_随机种子": 133.0,
+    "形状_最小尺寸": 0.005,
+    "形状_最大尺寸": 0.01,
+    "运动_初速度": 1.0,
+    "运动_随机初速度": 0.2,
+    "边界_杀死强度": 1.22,
+    "时间_起始帧": 0.0,
+    "时间_结束帧": 1000.0,
+}
+DEFAULT_EXTRA = {
+    "烘焙_起始帧": 0.0, "烘焙_结束帧": 1080.0,
+    "面板_双列": 1.0, "运动_空气阻力": 0.0,
+}
+
+_busy = {"flag": False}
+
+# 烘焙进度（存在控制器上，重开文件也能看到上次状态）
+PROG_KEY = "烘焙_进度"
+CUR_KEY = "烘焙_当前"
+STAT_KEY = "烘焙_状态"
+TOTAL_KEY = "烘焙_总数"
+
+
+def log(*args):
+    print("[Cherrivalier]", *args)
+
+
+def set_progress(cur, total, state=None):
+    c = ctrl()
+    if not c:
+        return
+    c[CUR_KEY] = int(cur)
+    c[TOTAL_KEY] = int(total)
+    c[PROG_KEY] = 0.0 if total <= 0 else min(1.0, max(0.0, cur / float(total)))
+    if state is not None:
+        c[STAT_KEY] = state
+
+
+def get_progress():
+    c = ctrl()
+    if not c:
+        return 0.0, 0, 0, "空闲"
+    return (float(c.get(PROG_KEY, 0.0)), int(c.get(CUR_KEY, 0)),
+            int(c.get(TOTAL_KEY, 0)), str(c.get(STAT_KEY, "空闲")))
+
+
+def redraw_ui():
+    try:
+        for area in bpy.context.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+    except Exception:
+        pass
+
+
+def ctrl():
+    try:
+        return bpy.data.objects.get(CTRL_NAME)
+    except Exception:
+        return None
+
+
+def carrier():
+    try:
+        return bpy.data.objects.get(CARRIER_NAME)
+    except Exception:
+        return None
+
+
+def modifier():
+    ob = carrier()
+    if ob and MOD_NAME in ob.modifiers:
+        return ob.modifiers[MOD_NAME]
+    return None
+
+
+def node_group():
+    try:
+        return bpy.data.node_groups.get(NG_NAME)
+    except Exception:
+        return None
+
+
+def group_node(ng=None):
+    """外层节点组里承载模拟的那个组节点"""
+    ng = ng or node_group()
+    return ng.nodes.get(GROUP_NODE) if ng else None
+
+
+def socket_of(name, ng=None):
+    """按名字取组节点的输入 socket；取不到返回 None（不静默串位）"""
+    grp = group_node(ng)
+    if grp is None:
+        return None
+    try:
+        return grp.inputs[name]
+    except (KeyError, TypeError):
+        return None
+
+
+def check_sockets():
+    """启动校验：被驱动的 socket 名字是否还在期望位置。返回问题列表。"""
+    grp = group_node()
+    if grp is None:
+        return []
+    problems = []
+    names = [s.name for s in grp.inputs]
+    for name, idx in EXPECTED_SOCKETS.items():
+        if name not in names:
+            problems.append("缺少 socket「%s」" % name)
+        elif names.index(name) != idx:
+            problems.append("socket「%s」位置变了：期望 [%d]，实际 [%d]"
+                            % (name, idx, names.index(name)))
+    return problems
+
+
+def coll():
+    try:
+        return (bpy.data.collections.get(COLL_NAME)
+                or bpy.context.scene.collection)
+    except Exception:
+        return None
+
+
+# ---------------- 缓存相关 ----------------
+def cache_dir():
+    mod = modifier()
+    if not mod or not mod.bake_directory:
+        return ""
+    return bpy.path.abspath(mod.bake_directory)
+
+
+def bake_range():
+    c = ctrl()
+    try:
+        scene_end = int(bpy.context.scene.frame_end)
+    except Exception:
+        scene_end = 1080
+    s = int(c.get("烘焙_起始帧", 0)) if c else 0
+    e = int(c.get("烘焙_结束帧", scene_end)) if c else scene_end
+    return (s, e) if e >= s else (s, s)
+
+
+def signature():
+    c = ctrl()
+    if not c:
+        return ""
+    vals = [round(float(c.get(k, 0.0)), 5) for k in SIG_KEYS]
+    s, e = bake_range()
+    # socket 的实际值也进签名：手改修改器面板后能被识别成"过期"
+    sock = socket_of(DAMP_NAME)
+    damp = round(float(sock.default_value), 8) if sock is not None else 0.0
+    return "|".join(str(v) for v in vals) + "|%d|%d|%.8f" % (s, e, damp)
+
+
+def estimate_bake_gb():
+    """粗估烘焙体积。实测标定：密度 10 × 1080 帧 ≈ 1.57 GB 磁盘 / 0.61 GB .blend"""
+    c = ctrl()
+    try:
+        dens = float(c.get("形状_密度", 30.0)) if c else 30.0
+    except Exception:
+        dens = 30.0
+    s, e = bake_range()
+    return dens * 0.157 * max(1, e - s) / 1080.0
+
+
+def baked_blocks():
+    """已烘焙的帧数据块数量（内存态判断，不碰磁盘）"""
+    mod = modifier()
+    if not mod:
+        return 0
+    n = 0
+    try:
+        for b in mod.bakes:
+            n += len(b.data_blocks)
+    except Exception:
+        return n
+    return n
+
+
+_disk_probe = {"key": None, "val": False}
+
+
+def disk_baked():
+    """磁盘上是否真有缓存文件。只探 blobs 目录第一个条目，不遍历整棵树。"""
+    mod = modifier()
+    d = cache_dir()
+    if not mod or not d or not os.path.isdir(d):
+        return False
+    try:
+        key = tuple((b.bake_id, os.path.getmtime(os.path.join(d, str(b.bake_id))))
+                    for b in mod.bakes)
+    except OSError:
+        key = None
+    if key is not None and _disk_probe["key"] == key:
+        return _disk_probe["val"]
+    found = False
+    for b in mod.bakes:
+        try:
+            with os.scandir(os.path.join(d, str(b.bake_id), "blobs")) as it:
+                for _e in it:
+                    found = True
+                    break
+        except OSError:
+            continue
+        if found:
+            break
+    _disk_probe["key"] = key
+    _disk_probe["val"] = found
+    return found
+
+
+def invalidate_bake_state():
+    _disk_probe["key"] = None
+
+
+def is_baked():
+    if baked_blocks() > 0:
+        return True
+    return disk_baked()
+
+
+def needs_bake():
+    c = ctrl()
+    if not c:
+        return False
+    if not is_baked():
+        return True
+    return str(c.get(SIG_KEY, "")) != signature()
+
+
+def fix_meta_dirs():
+    mod = modifier()
+    d = cache_dir()
+    if not mod or not d:
+        return
+    for b in mod.bakes:
+        for sub in (os.path.join(d, str(b.bake_id), "meta"),
+                    os.path.join(d, str(b.bake_id), "blobs"),
+                    os.path.join(d, "meta"), os.path.join(d, "blobs")):
+            try:
+                os.makedirs(sub, exist_ok=True)
+            except Exception:
+                pass
+
+
+def bake_cache(start=None, end=None):
+    ob, mod = carrier(), modifier()
+    if not ob or not mod:
+        return False
+    sc = bpy.context.scene
+    s, e = bake_range()
+    if start is not None:
+        s = int(start)
+    if end is not None:
+        e = int(end)
+    if e < s:
+        e = s
+    _busy["flag"] = True
+    try:
+        mod.bake_target = 'DISK'
+        if not mod.bake_directory:
+            mod.bake_directory = "//bakes/particles"
+        for b in mod.bakes:
+            b.bake_mode = 'ANIMATION'
+            # 必须关掉自定义范围：开着时操作符会忽略场景区间，
+            # 直接按记录的 frame_start..frame_end 全段烤（实测点烤 0..2 却写了 1.57 GB）
+            try:
+                b.use_custom_simulation_frame_range = False
+            except Exception:
+                pass
+            try:
+                b.bake_target = 'DISK'
+            except Exception:
+                pass
+        old = (sc.frame_start, sc.frame_end, sc.frame_current)
+        sc.frame_start, sc.frame_end = s, e
+        try:
+            with bpy.context.temp_override(object=ob, active_object=ob,
+                                           selected_objects=[ob],
+                                           selected_editable_objects=[ob]):
+                bpy.ops.object.simulation_nodes_cache_bake()
+        finally:
+            sc.frame_start, sc.frame_end = old[0], old[1]
+            try:
+                sc.frame_set(old[2])
+            except Exception:
+                pass
+        c = ctrl()
+        if c:
+            c[SIG_KEY] = signature()
+        return True
+    except Exception as ex:
+        log("烘焙失败:", ex)
+        return False
+    finally:
+        invalidate_bake_state()
+        _busy["flag"] = False
+
+
+def clear_cache():
+    ob, mod = carrier(), modifier()
+    if not ob or not mod:
+        return False
+    try:
+        with bpy.context.temp_override(object=ob, active_object=ob,
+                                       selected_objects=[ob],
+                                       selected_editable_objects=[ob]):
+            bpy.ops.object.simulation_nodes_cache_delete()
+        fix_meta_dirs()
+        invalidate_bake_state()
+        c = ctrl()
+        if c and SIG_KEY in c.keys():
+            c[SIG_KEY] = ""
+        return True
+    except Exception as ex:
+        log("清理失败:", ex)
+        return False
+
+
+# ---------------- 阻尼（空气阻力）----------------
+def damp_k():
+    """节点组的真实阻尼系数（0..0.005）"""
+    c = ctrl()
+    if not c:
+        return 0.0
+    return max(0.0, float(c.get(DAMP_KEY, 0.0))) / DAMP_STEP
+
+
+def damp_frames():
+    """实测标定：速度衰减到 5% 所需帧数 ≈ 0.12 / k"""
+    k = damp_k()
+    return 0.0 if k <= 0 else 0.12 / k
+
+
+def ensure_damping_param():
+    """初始化阻尼参数：建属性、设范围、清掉历史驱动（现由 apply_damping 直接写）"""
+    c, ng = ctrl(), node_group()
+    if not c or not ng:
+        return False
+    if socket_of(DAMP_NAME, ng) is None:
+        return False
+    if DAMP_KEY not in c.keys():
+        c[DAMP_KEY] = 0.0
+    try:
+        c.id_properties_ui(DAMP_KEY).update(
+            min=0.0, max=100.0, soft_min=0.0, soft_max=100.0,
+            description="空气阻力：0=匀速不衰减，10≈240帧减速，100≈极快刹停")
+    except Exception as ex:
+        log("阻尼属性范围设置失败:", ex)
+    ad = ng.animation_data
+    if ad:
+        for fc in list(ad.drivers):
+            if "inputs[%d].default_value" % EXPECTED_SOCKETS[DAMP_NAME] in fc.data_path:
+                ad.drivers.remove(fc)
+                log("已移除旧阻尼驱动:", fc.data_path)
+    return True
+
+
+def apply_damping():
+    """把面板值写进节点组；返回是否真的改了（改了就必须清缓存）"""
+    sock = socket_of(DAMP_NAME)
+    if sock is None:
+        return False
+    want = damp_k()
+    if abs(float(sock.default_value) - want) < 1e-9:
+        return False
+    sock.default_value = want
+    invalidate_bake_state()
+    return True
+
+
+# ---------------- 发射模式 ----------------
+def emit_mode():
+    """按两个 socket 的实际值反推当前模式"""
+    e, v = socket_of(EMIT_SOCKET), socket_of(VOL_SOCKET)
+    if e is None or v is None:
+        return ""
+    ev, vv = bool(e.default_value), bool(v.default_value)
+    for key, _label, be, bv in EMIT_MODES:
+        if ev == be and vv == bv:
+            return key
+    return "CUSTOM"
+
+
+def emit_label():
+    cur = emit_mode()
+    for key, label, _e, _v in EMIT_MODES:
+        if key == cur:
+            return label
+    return "自定义组合"
+
+
+def set_emit_mode(key):
+    for k, _label, be, bv in EMIT_MODES:
+        if k != key:
+            continue
+        e, v = socket_of(EMIT_SOCKET), socket_of(VOL_SOCKET)
+        if e is None or v is None:
+            return False
+        e.default_value = be
+        v.default_value = bv
+        invalidate_bake_state()
+        return True
+    return False
+
+
+# ---------------- 从零搭建系统 ----------------
+# ==== BEGIN GENERATED
+# 由 tools/export_nodes.py 生成，勿手改
+
+def build_nodes():
+    """用 API 重建整套节点树。返回 {组名: 节点组}。
+
+    本函数由 tools/export_nodes.py 从 .blend 生成，**请勿手改**。
+    """
+    out = {}
+    # ---- 空气粘度（11 节点）----
+    ng = bpy.data.node_groups.new('空气粘度', 'GeometryNodeTree')
+    out['空气粘度'] = ng
+    s = ng.interface.new_socket('Vector', in_out='OUTPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('Input', in_out='INPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('Value', in_out='INPUT', socket_type='NodeSocketFloat')
+    n = ng.nodes.new('NodeGroupOutput')
+    n.name = 'Group Output'
+    n.location = (133.5, 24.2)
+    n.warning_propagation = 'ALL'
+    n.is_active_output = True
+    n = ng.nodes.new('NodeGroupInput')
+    n.name = 'Group Input'
+    n.location = (-275.1, 37.1)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.012'
+    n.location = (-57.2, 75.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'LENGTH'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.013'
+    n.location = (-43.7, -157.3)
+    n.warning_propagation = 'ALL'
+    n.operation = 'NORMALIZE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.015'
+    n.location = (-55.5, -206.1)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.006'
+    n.location = (-60.7, 38.1)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.use_clamp = True
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.009'
+    n.location = (-56.9, -116.7)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[0].default_value = 'lifetime'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.007'
+    n.location = (-58.3, 4.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'DIVIDE'
+    n.use_clamp = True
+    n.inputs[0].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.008'
+    n.location = (-54.8, -78.3)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('NodeReroute')
+    n.name = 'Reroute.004'
+    n.location = (-95.7, -3.8)
+    n.warning_propagation = 'ALL'
+    n.socket_idname = 'NodeSocketVector'
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = 'Map Range'
+    n.location = (-60.6, -36.6)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'LINEAR'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 5.0
+    n.inputs[3].default_value = 1.0
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    ng.links.new(ng.nodes['Vector Math.012'].outputs[1], ng.nodes['Math.006'].inputs[0])
+    ng.links.new(ng.nodes['Map Range'].outputs[0], ng.nodes['Math.007'].inputs[1])
+    ng.links.new(ng.nodes['Vector Math.013'].outputs[0], ng.nodes['Vector Math.015'].inputs[1])
+    ng.links.new(ng.nodes['Reroute.004'].outputs[0], ng.nodes['Vector Math.013'].inputs[0])
+    ng.links.new(ng.nodes['Math.006'].outputs[0], ng.nodes['Vector Math.015'].inputs[0])
+    ng.links.new(ng.nodes['Math.007'].outputs[0], ng.nodes['Math.006'].inputs[1])
+    ng.links.new(ng.nodes['Reroute.004'].outputs[0], ng.nodes['Vector Math.012'].inputs[0])
+    ng.links.new(ng.nodes['Named Attribute.009'].outputs[0], ng.nodes['Math.008'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[0], ng.nodes['Reroute.004'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.015'].outputs[0], ng.nodes['Group Output'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['Math.008'].inputs[1])
+    ng.links.new(ng.nodes['Math.008'].outputs[0], ng.nodes['Map Range'].inputs[0])
+    ng.links.new(ng.nodes['Named Attribute.009'].outputs[0], ng.nodes['Map Range'].inputs[4])
+    # ---- 简易粒子系统（98 节点）----
+    ng = bpy.data.node_groups.new('简易粒子系统', 'GeometryNodeTree')
+    out['简易粒子系统'] = ng
+    s = ng.interface.new_socket('点', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    s = ng.interface.new_socket('几何数据', in_out='INPUT', socket_type='NodeSocketGeometry')
+    s = ng.interface.new_socket('发射体/毛发', in_out='INPUT', socket_type='NodeSocketBool')
+    s = ng.interface.new_socket('在体积中散布', in_out='INPUT', socket_type='NodeSocketBool')
+    s = ng.interface.new_socket('密度', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('随机种', in_out='INPUT', socket_type='NodeSocketInt')
+    s = ng.interface.new_socket('起始帧', in_out='INPUT', socket_type='NodeSocketInt')
+    s = ng.interface.new_socket('结束帧', in_out='INPUT', socket_type='NodeSocketInt')
+    s = ng.interface.new_socket('生命周期', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('半径', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('初速度矢量（恒定）', in_out='INPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('速度矢量（持续）', in_out='INPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('加速度矢量（累积）', in_out='INPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('碰撞体', in_out='INPUT', socket_type='NodeSocketGeometry')
+    s = ng.interface.new_socket('碰撞表面扰动', in_out='INPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('碰撞粘度', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('发射权重', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('空气阻力', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('分流颜色', in_out='INPUT', socket_type='NodeSocketColor')
+    s = ng.interface.new_socket('旋转', in_out='OUTPUT', socket_type='NodeSocketRotation')
+    s = ng.interface.new_socket('生命周期渐变', in_out='OUTPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('正在碰撞的粒子', in_out='OUTPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('速度矢量', in_out='OUTPUT', socket_type='NodeSocketVector')
+    s = ng.interface.new_socket('杂色', in_out='OUTPUT', socket_type='NodeSocketColor')
+    s = ng.interface.new_socket('分流颜色', in_out='OUTPUT', socket_type='NodeSocketColor')
+    n = ng.nodes.new('NodeGroupOutput')
+    n.name = 'Group Output'
+    n.location = (3727.7, -460.6)
+    n.warning_propagation = 'ALL'
+    n.is_active_output = True
+    n = ng.nodes.new('NodeGroupInput')
+    n.name = 'Group Input'
+    n.location = (-1041.7, -216.5)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeDistributePointsOnFaces')
+    n.name = 'Distribute Points on Faces'
+    n.location = (420.3, -89.4)
+    n.warning_propagation = 'ALL'
+    n.distribute_method = 'RANDOM'
+    n.inputs[2].default_value = 0.0
+    n.inputs[3].default_value = 10.0
+    n.inputs[5].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeDistributePointsInVolume')
+    n.name = 'Distribute Points in Volume'
+    n.location = (420.3, -126.2)
+    n.warning_propagation = 'ALL'
+    n.inputs[1].default_value = 'Random'
+    n.inputs[4].default_value = [0.30000001192092896, 0.30000001192092896, 0.30000001192092896]
+    n.inputs[5].default_value = 0.10000000149011612
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch'
+    n.location = (613.6, -125.3)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'GEOMETRY'
+    n = ng.nodes.new('GeometryNodeMeshToVolume')
+    n.name = 'Mesh to Volume'
+    n.location = (423.1, -53.9)
+    n.warning_propagation = 'ALL'
+    n.inputs[1].default_value = 30.0
+    n.inputs[2].default_value = 'Amount'
+    n.inputs[3].default_value = 0.30000001192092896
+    n.inputs[4].default_value = 128.0
+    n.inputs[5].default_value = 0.20000000298023224
+    n = ng.nodes.new('GeometryNodeDistributePointsOnFaces')
+    n.name = 'Distribute Points on Faces.001'
+    n.location = (420.5, -159.8)
+    n.warning_propagation = 'ALL'
+    n.distribute_method = 'RANDOM'
+    n.inputs[2].default_value = 0.0
+    n.inputs[3].default_value = 10.0
+    n.inputs[5].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeJoinGeometry')
+    n.name = 'Join Geometry'
+    n.location = (614.3, -162.6)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math'
+    n.location = (187.2, -75.1)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.001'
+    n.location = (613.0, -86.1)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'ROTATION'
+    n = ng.nodes.new('GeometryNodeJoinGeometry')
+    n.name = 'Join Geometry.001'
+    n.location = (725.9, -175.7)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeSimulationInput')
+    n.name = 'Simulation Input'
+    n.location = (595.1, -240.3)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeSimulationOutput')
+    n.name = 'Simulation Output'
+    n.location = (2824.6, -255.4)
+    n.warning_propagation = 'ALL'
+    n.inputs[0].default_value = False
+    n = ng.nodes.new('GeometryNodeSetPosition')
+    n.name = 'Set Position'
+    n.location = (585.3, -40.9)
+    n.warning_propagation = 'ALL'
+    n.inputs[1].default_value = True
+    n = ng.nodes.new('NodeReroute')
+    n.name = 'Reroute'
+    n.location = (372.7, -144.5)
+    n.warning_propagation = 'ALL'
+    n.socket_idname = 'NodeSocketFloat'
+    n = ng.nodes.new('GeometryNodeInputSceneTime')
+    n.name = 'Scene Time'
+    n.location = (186.1, -309.9)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.001'
+    n.location = (186.1, -173.1)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.002'
+    n.location = (186.1, -276.5)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.002'
+    n.location = (186.1, -207.6)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'FLOAT'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.003'
+    n.location = (186.1, -241.6)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.003'
+    n.location = (612.0, -197.2)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'GEOMETRY'
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.004'
+    n.location = (3016.6, -236.7)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'GEOMETRY'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math'
+    n.location = (49.4, -126.6)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeSetPointRadius')
+    n.name = 'Set Point Radius'
+    n.location = (3180.6, -238.5)
+    n.warning_propagation = 'ALL'
+    n.inputs[1].default_value = True
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute'
+    n.location = (39.5, -40.5)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.domain = 'POINT'
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = 'lifetime'
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute'
+    n.location = (28.7, -158.5)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[0].default_value = 'lifetime'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.004'
+    n.location = (36.3, -77.4)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[0].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = 'Map Range'
+    n.location = (31.8, -119.3)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'LINEAR'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[3].default_value = 1.0
+    n.inputs[4].default_value = 0.0
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('FunctionNodeBooleanMath')
+    n.name = 'Boolean Math'
+    n.location = (384.2, -166.5)
+    n.warning_propagation = 'ALL'
+    n.operation = 'NOT'
+    n = ng.nodes.new('GeometryNodeDeleteGeometry')
+    n.name = 'Delete Geometry.001'
+    n.location = (216.5, -43.2)
+    n.warning_propagation = 'ALL'
+    n.mode = 'ALL'
+    n.domain = 'POINT'
+    n = ng.nodes.new('NodeReroute')
+    n.name = 'Reroute.001'
+    n.location = (370.6, -110.1)
+    n.warning_propagation = 'ALL'
+    n.socket_idname = 'NodeSocketGeometry'
+    n = ng.nodes.new('GeometryNodeRealizeInstances')
+    n.name = 'Realize Instances'
+    n.location = (187.2, -40.9)
+    n.warning_propagation = 'ALL'
+    n.realize_to_point_domain = True
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = True
+    n.inputs[3].default_value = 0
+    n.inputs[4].default_value = False
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.001'
+    n.location = (52.4, -173.2)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[0].default_value = 'Avelocity'
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.001'
+    n.location = (46.9, -42.7)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.domain = 'POINT'
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = 'Avelocity'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.001'
+    n.location = (48.4, -88.3)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.002'
+    n.location = (32.2, -40.4)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[0].default_value = 'Avelocity'
+    n = ng.nodes.new('GeometryNodeInputPosition')
+    n.name = 'Position'
+    n.location = (390.0, -85.2)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.002'
+    n.location = (188.8, -72.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.003'
+    n.location = (31.7, -75.6)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[0].default_value = 'velocity'
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.003'
+    n.location = (733.3, -40.6)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.domain = 'POINT'
+    n.inputs[2].default_value = 'velocity'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.003'
+    n.location = (729.6, -102.3)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeSampleNearestSurface')
+    n.name = 'Sample Nearest Surface'
+    n.location = (220.7, -44.0)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[2].default_value = 0
+    n.inputs[3].default_value = [0.0, 0.0, 0.0]
+    n.inputs[4].default_value = 0
+    n = ng.nodes.new('GeometryNodeInputPosition')
+    n.name = 'Position.001'
+    n.location = (71.9, -42.8)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeSampleNearestSurface')
+    n.name = 'Sample Nearest Surface.001'
+    n.location = (219.0, -85.6)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[2].default_value = 0
+    n.inputs[3].default_value = [0.0, 0.0, 0.0]
+    n.inputs[4].default_value = 0
+    n = ng.nodes.new('GeometryNodeInputNormal')
+    n.name = 'Normal'
+    n.location = (72.1, -77.6)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.004'
+    n.location = (419.7, -44.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SUBTRACT'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.005'
+    n.location = (417.5, -77.6)
+    n.warning_propagation = 'ALL'
+    n.operation = 'NORMALIZE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.006'
+    n.location = (574.6, -46.8)
+    n.warning_propagation = 'ALL'
+    n.operation = 'DOT_PRODUCT'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = 'Compare'
+    n.location = (576.7, -79.3)
+    n.warning_propagation = 'ALL'
+    n.operation = 'GREATER_THAN'
+    n.data_type = 'FLOAT'
+    n.mode = 'ELEMENT'
+    n.inputs[1].default_value = 0.0
+    n = ng.nodes.new('GeometryNodeSetPosition')
+    n.name = 'Set Position.001'
+    n.location = (723.8, -213.8)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('NodeReroute')
+    n.name = 'Reroute.002'
+    n.location = (33.8, -48.1)
+    n.warning_propagation = 'ALL'
+    n.socket_idname = 'NodeSocketGeometry'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math.005'
+    n.location = (3180.3, -274.4)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeValToRGB')
+    n.name = 'Color Ramp'
+    n.location = (409.6, -193.2)
+    n.warning_propagation = 'ALL'
+    n.color_ramp.interpolation = 'EASE'
+    for _e in list(n.color_ramp.elements)[1:]:
+        n.color_ramp.elements.remove(_e)
+    e = n.color_ramp.elements[0]
+    e.position = 0.0; e.color = [1.0, 1.0, 1.0, 1.0]
+    e = n.color_ramp.elements.new(1.0)
+    e.position = 1.0; e.color = [0.0, 0.0, 0.0, 1.0]
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = 'Map Range.001'
+    n.location = (408.3, -153.1)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'LINEAR'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 5.0
+    n.inputs[3].default_value = 0.0
+    n.inputs[4].default_value = 1.0
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.007'
+    n.location = (414.3, -112.2)
+    n.warning_propagation = 'ALL'
+    n.operation = 'DISTANCE'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.008'
+    n.location = (580.3, -78.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.004'
+    n.location = (29.0, -40.8)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.domain = 'POINT'
+    n.inputs[2].default_value = 'V'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.009'
+    n.location = (727.8, -44.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = 'Map Range.002'
+    n.location = (721.1, -84.6)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'LINEAR'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 1.0
+    n.inputs[3].default_value = 1.0
+    n.inputs[4].default_value = 0.8999999761581421
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.005'
+    n.location = (31.6, -40.7)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_COLOR'
+    n.domain = 'POINT'
+    n.inputs[2].default_value = 'thread color'
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.005'
+    n.location = (29.6, -116.2)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[0].default_value = 'lifetime'
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = 'Compare.002'
+    n.location = (29.1, -78.9)
+    n.warning_propagation = 'ALL'
+    n.operation = 'EQUAL'
+    n.data_type = 'FLOAT'
+    n.mode = 'ELEMENT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 0.0010000000474974513
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.004'
+    n.location = (3177.9, -314.9)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_COLOR'
+    n.inputs[0].default_value = 'thread color'
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame'
+    n.location = (1724.3, -210.7)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame.001'
+    n.location = (797.9, -732.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.002'
+    n.location = (420.2, -40.6)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.domain = 'POINT'
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = 'V'
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.006'
+    n.location = (383.9, -130.8)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[0].default_value = 'V'
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame.002'
+    n.location = (29.0, -209.3)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = 'Compare.001'
+    n.location = (730.4, -72.1)
+    n.warning_propagation = 'ALL'
+    n.operation = 'EQUAL'
+    n.data_type = 'FLOAT'
+    n.mode = 'ELEMENT'
+    n.inputs[1].default_value = 1.0
+    n.inputs[2].default_value = 0.0010000000474974513
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.006'
+    n.location = (219.6, -45.4)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.domain = 'POINT'
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = 'velocity all time'
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.007'
+    n.location = (32.2, -149.2)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[0].default_value = 'velocity all time'
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.010'
+    n.location = (213.9, -85.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = 'Vector Math.011'
+    n.location = (201.3, -141.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = '已命名属性'
+    n.location = (3173.7, -354.8)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_COLOR'
+    n.inputs[0].default_value = 'noise'
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.007'
+    n.location = (34.5, -40.7)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_COLOR'
+    n.domain = 'POINT'
+    n.inputs[2].default_value = 'noise'
+    n = ng.nodes.new('GeometryNodeInputNamedAttribute')
+    n.name = 'Named Attribute.008'
+    n.location = (29.1, -122.2)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[0].default_value = 'lifetime'
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = 'Compare.003'
+    n.location = (35.6, -79.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'EQUAL'
+    n.data_type = 'FLOAT'
+    n.mode = 'ELEMENT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 0.0010000000474974513
+    n = ng.nodes.new('ShaderNodeTexWhiteNoise')
+    n.name = '白噪波纹理'
+    n.location = (29.4, -162.2)
+    n.warning_propagation = 'ALL'
+    n.noise_dimensions = '3D'
+    n.inputs[0].default_value = [0.0, 0.0, 0.0]
+    n.inputs[1].default_value = 0.0
+    n = ng.nodes.new('NodeFrame')
+    n.name = '帧'
+    n.location = (1937.7, -210.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('NodeReroute')
+    n.name = '转接点'
+    n.location = (147.9, -97.7)
+    n.warning_propagation = 'ALL'
+    n.socket_idname = 'NodeSocketFloat'
+    n = ng.nodes.new('GeometryNodeInputSceneTime')
+    n.name = '场景时间'
+    n.location = (28.9, -190.7)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = '比较'
+    n.location = (32.8, -111.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'GREATER_EQUAL'
+    n.data_type = 'INT'
+    n.mode = 'ELEMENT'
+    n = ng.nodes.new('GeometryNodeInputSceneTime')
+    n.name = '场景时间.001'
+    n.location = (30.7, -232.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('FunctionNodeCompare')
+    n.name = '比较.001'
+    n.location = (33.2, -149.5)
+    n.warning_propagation = 'ALL'
+    n.operation = 'LESS_EQUAL'
+    n.data_type = 'INT'
+    n.mode = 'ELEMENT'
+    n = ng.nodes.new('FunctionNodeBooleanMath')
+    n.name = '布尔运算'
+    n.location = (33.7, -74.2)
+    n.warning_propagation = 'ALL'
+    n.operation = 'AND'
+    n = ng.nodes.new('NodeReroute')
+    n.name = '转接点.001'
+    n.location = (61.7, -122.6)
+    n.warning_propagation = 'ALL'
+    n.socket_idname = 'NodeSocketBool'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '运算'
+    n.location = (187.2, -139.7)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = '切换'
+    n.location = (187.2, -109.6)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'FLOAT'
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = '切换.002'
+    n.location = (40.1, -198.6)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n = ng.nodes.new('GeometryNodeStoreNamedAttribute')
+    n.name = 'Store Named Attribute.008'
+    n.location = (727.1, -138.7)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.domain = 'POINT'
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = 'velocity all time'
+    n = ng.nodes.new('GeometryNodeGroup')
+    n.name = '空气粘度'
+    n.location = (30.6, -111.9)
+    n.warning_propagation = 'ALL'
+    n.node_tree = out['空气粘度']
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.005'
+    n.location = (28.9, -187.2)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame.003'
+    n.location = (-341.0, -275.4)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame.004'
+    n.location = (794.0, -237.4)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame.005'
+    n.location = (2167.7, -210.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('NodeFrame')
+    n.name = 'Frame.006'
+    n.location = (2397.7, -212.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = '切换.001'
+    n.location = (3168.3, -424.8)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'ROTATION'
+    n = ng.nodes.new('FunctionNodeAlignRotationToVector')
+    n.name = '对齐旋转至矢量'
+    n.location = (2427.9, -534.2)
+    n.warning_propagation = 'ALL'
+    n.axis = 'Z'
+    n.pivot_axis = 'AUTO'
+    n.inputs[1].default_value = 1.0
+    ng.nodes['Simulation Input'].pair_with_output(ng.nodes['Simulation Output'])
+    ng.links.new(ng.nodes['Distribute Points on Faces.001'].outputs[0], ng.nodes['Join Geometry'].inputs[0])
+    ng.links.new(ng.nodes['Join Geometry'].outputs[0], ng.nodes['Switch'].inputs[2])
+    ng.links.new(ng.nodes['Distribute Points on Faces'].outputs[0], ng.nodes['Switch'].inputs[1])
+    ng.links.new(ng.nodes['Distribute Points in Volume'].outputs[0], ng.nodes['Join Geometry'].inputs[0])
+    ng.links.new(ng.nodes['Math'].outputs[0], ng.nodes['Distribute Points on Faces.001'].inputs[4])
+    ng.links.new(ng.nodes['Mesh to Volume'].outputs[0], ng.nodes['Distribute Points in Volume'].inputs[0])
+    ng.links.new(ng.nodes['Math'].outputs[0], ng.nodes['Distribute Points in Volume'].inputs[2])
+    ng.links.new(ng.nodes['Reroute.001'].outputs[0], ng.nodes['Distribute Points on Faces'].inputs[0])
+    ng.links.new(ng.nodes['Reroute.001'].outputs[0], ng.nodes['Mesh to Volume'].inputs[0])
+    ng.links.new(ng.nodes['Reroute.001'].outputs[0], ng.nodes['Distribute Points on Faces.001'].inputs[0])
+    ng.links.new(ng.nodes['Set Point Radius'].outputs[0], ng.nodes['Group Output'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[2], ng.nodes['Switch'].inputs[0])
+    ng.links.new(ng.nodes['转接点'].outputs[0], ng.nodes['Math'].inputs[0])
+    ng.links.new(ng.nodes['转接点'].outputs[0], ng.nodes['Distribute Points on Faces'].inputs[4])
+    ng.links.new(ng.nodes['Reroute'].outputs[0], ng.nodes['Distribute Points on Faces.001'].inputs[6])
+    ng.links.new(ng.nodes['Reroute'].outputs[0], ng.nodes['Distribute Points in Volume'].inputs[3])
+    ng.links.new(ng.nodes['Reroute'].outputs[0], ng.nodes['Distribute Points on Faces'].inputs[6])
+    ng.links.new(ng.nodes['Distribute Points on Faces'].outputs[2], ng.nodes['Switch.001'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[2], ng.nodes['Switch.001'].inputs[0])
+    ng.links.new(ng.nodes['Distribute Points on Faces.001'].outputs[2], ng.nodes['Switch.001'].inputs[2])
+    ng.links.new(ng.nodes['切换.001'].outputs[0], ng.nodes['Group Output'].inputs[1])
+    ng.links.new(ng.nodes['Math.001'].outputs[0], ng.nodes['Reroute'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[4], ng.nodes['Math.001'].inputs[0])
+    ng.links.new(ng.nodes['Scene Time'].outputs[1], ng.nodes['Math.002'].inputs[0])
+    ng.links.new(ng.nodes['Scene Time'].outputs[1], ng.nodes['Math.003'].inputs[0])
+    ng.links.new(ng.nodes['Math.003'].outputs[0], ng.nodes['Switch.002'].inputs[1])
+    ng.links.new(ng.nodes['转接点.001'].outputs[0], ng.nodes['Switch.002'].inputs[0])
+    ng.links.new(ng.nodes['Math.002'].outputs[0], ng.nodes['Switch.002'].inputs[2])
+    ng.links.new(ng.nodes['Switch.002'].outputs[0], ng.nodes['Math.001'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[2], ng.nodes['Switch.003'].inputs[0])
+    ng.links.new(ng.nodes['Switch'].outputs[0], ng.nodes['Switch.004'].inputs[1])
+    ng.links.new(ng.nodes['转接点.001'].outputs[0], ng.nodes['Switch.004'].inputs[0])
+    ng.links.new(ng.nodes['Switch.003'].outputs[0], ng.nodes['Simulation Input'].inputs[0])
+    ng.links.new(ng.nodes['Switch'].outputs[0], ng.nodes['Join Geometry.001'].inputs[0])
+    ng.links.new(ng.nodes['Delete Geometry.001'].outputs[0], ng.nodes['Simulation Output'].inputs[1])
+    ng.links.new(ng.nodes['Store Named Attribute.002'].outputs[0], ng.nodes['Set Position'].inputs[0])
+    ng.links.new(ng.nodes['Distribute Points on Faces'].outputs[0], ng.nodes['Switch.003'].inputs[1])
+    ng.links.new(ng.nodes['Join Geometry'].outputs[0], ng.nodes['Switch.003'].inputs[2])
+    ng.links.new(ng.nodes['Group Input'].outputs[11], ng.nodes['Vector Math'].inputs[0])
+    ng.links.new(ng.nodes['Switch.004'].outputs[0], ng.nodes['Set Point Radius'].inputs[0])
+    ng.links.new(ng.nodes['Math.005'].outputs[0], ng.nodes['Set Point Radius'].inputs[2])
+    ng.links.new(ng.nodes['Named Attribute'].outputs[0], ng.nodes['Math.004'].inputs[1])
+    ng.links.new(ng.nodes['Named Attribute'].outputs[0], ng.nodes['Map Range'].inputs[0])
+    ng.links.new(ng.nodes['Map Range'].outputs[0], ng.nodes['Boolean Math'].inputs[0])
+    ng.links.new(ng.nodes['Boolean Math'].outputs[0], ng.nodes['Delete Geometry.001'].inputs[1])
+    ng.links.new(ng.nodes['Map Range'].outputs[0], ng.nodes['Group Output'].inputs[2])
+    ng.links.new(ng.nodes['Group Input'].outputs[15], ng.nodes['Distribute Points on Faces'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[15], ng.nodes['Distribute Points on Faces.001'].inputs[1])
+    ng.links.new(ng.nodes['Realize Instances'].outputs[0], ng.nodes['Reroute.001'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[0], ng.nodes['Realize Instances'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math'].outputs[0], ng.nodes['Vector Math.001'].inputs[0])
+    ng.links.new(ng.nodes['Simulation Input'].outputs[0], ng.nodes['Vector Math'].inputs[1])
+    ng.links.new(ng.nodes['Position'].outputs[0], ng.nodes['Set Position'].inputs[2])
+    ng.links.new(ng.nodes['Vector Math.001'].outputs[0], ng.nodes['Store Named Attribute.001'].inputs[3])
+    ng.links.new(ng.nodes['Named Attribute.001'].outputs[0], ng.nodes['Vector Math.001'].inputs[1])
+    ng.links.new(ng.nodes['Named Attribute.002'].outputs[0], ng.nodes['Vector Math.002'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.003'].outputs[0], ng.nodes['Store Named Attribute.003'].inputs[3])
+    ng.links.new(ng.nodes['Group Input'].outputs[9], ng.nodes['Vector Math.003'].inputs[0])
+    ng.links.new(ng.nodes['Simulation Output'].outputs[0], ng.nodes['Switch.004'].inputs[2])
+    ng.links.new(ng.nodes['Reroute.002'].outputs[0], ng.nodes['Sample Nearest Surface'].inputs[0])
+    ng.links.new(ng.nodes['Position.001'].outputs[0], ng.nodes['Sample Nearest Surface'].inputs[1])
+    ng.links.new(ng.nodes['Reroute.002'].outputs[0], ng.nodes['Sample Nearest Surface.001'].inputs[0])
+    ng.links.new(ng.nodes['Normal'].outputs[0], ng.nodes['Sample Nearest Surface.001'].inputs[1])
+    ng.links.new(ng.nodes['Sample Nearest Surface'].outputs[0], ng.nodes['Vector Math.004'].inputs[0])
+    ng.links.new(ng.nodes['Position.001'].outputs[0], ng.nodes['Vector Math.004'].inputs[1])
+    ng.links.new(ng.nodes['Vector Math.004'].outputs[0], ng.nodes['Vector Math.005'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.005'].outputs[0], ng.nodes['Vector Math.006'].inputs[0])
+    ng.links.new(ng.nodes['Sample Nearest Surface.001'].outputs[0], ng.nodes['Vector Math.006'].inputs[1])
+    ng.links.new(ng.nodes['Vector Math.006'].outputs[1], ng.nodes['Compare'].inputs[0])
+    ng.links.new(ng.nodes['Set Position'].outputs[0], ng.nodes['Set Position.001'].inputs[0])
+    ng.links.new(ng.nodes['Compare'].outputs[0], ng.nodes['Set Position.001'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[12], ng.nodes['Reroute.002'].inputs[0])
+    ng.links.new(ng.nodes['Map Range'].outputs[0], ng.nodes['Math.005'].inputs[0])
+    ng.links.new(ng.nodes['Map Range.001'].outputs[0], ng.nodes['Color Ramp'].inputs[0])
+    ng.links.new(ng.nodes['Sample Nearest Surface'].outputs[0], ng.nodes['Vector Math.007'].inputs[0])
+    ng.links.new(ng.nodes['Position.001'].outputs[0], ng.nodes['Vector Math.007'].inputs[1])
+    ng.links.new(ng.nodes['Vector Math.007'].outputs[1], ng.nodes['Map Range.001'].inputs[0])
+    ng.links.new(ng.nodes['Sample Nearest Surface'].outputs[0], ng.nodes['Set Position.001'].inputs[2])
+    ng.links.new(ng.nodes['Sample Nearest Surface.001'].outputs[0], ng.nodes['Vector Math.008'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.008'].outputs[0], ng.nodes['Set Position.001'].inputs[3])
+    ng.links.new(ng.nodes['Group Input'].outputs[13], ng.nodes['Vector Math.008'].inputs[1])
+    ng.links.new(ng.nodes['Store Named Attribute.004'].outputs[0], ng.nodes['Delete Geometry.001'].inputs[0])
+    ng.links.new(ng.nodes['Color Ramp'].outputs[0], ng.nodes['Store Named Attribute.004'].inputs[1])
+    ng.links.new(ng.nodes['Vector Math.009'].outputs[0], ng.nodes['Store Named Attribute.004'].inputs[3])
+    ng.links.new(ng.nodes['Named Attribute.002'].outputs[0], ng.nodes['Vector Math.009'].inputs[0])
+    ng.links.new(ng.nodes['Map Range.002'].outputs[0], ng.nodes['Vector Math.009'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[14], ng.nodes['Map Range.002'].inputs[0])
+    ng.links.new(ng.nodes['Color Ramp'].outputs[0], ng.nodes['Group Output'].inputs[3])
+    ng.links.new(ng.nodes['Named Attribute.005'].outputs[0], ng.nodes['Compare.002'].inputs[0])
+    ng.links.new(ng.nodes['Compare.002'].outputs[0], ng.nodes['Store Named Attribute.005'].inputs[1])
+    ng.links.new(ng.nodes['Named Attribute.004'].outputs[0], ng.nodes['Group Output'].inputs[6])
+    ng.links.new(ng.nodes['Store Named Attribute.007'].outputs[0], ng.nodes['Store Named Attribute'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[17], ng.nodes['Store Named Attribute.005'].inputs[3])
+    ng.links.new(ng.nodes['Store Named Attribute.006'].outputs[0], ng.nodes['Store Named Attribute.002'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.011'].outputs[0], ng.nodes['Store Named Attribute.002'].inputs[3])
+    ng.links.new(ng.nodes['Named Attribute.006'].outputs[0], ng.nodes['Set Position'].inputs[3])
+    ng.links.new(ng.nodes['Simulation Input'].outputs[0], ng.nodes['Vector Math.003'].inputs[1])
+    ng.links.new(ng.nodes['Named Attribute'].outputs[0], ng.nodes['Compare.001'].inputs[0])
+    ng.links.new(ng.nodes['Compare.001'].outputs[0], ng.nodes['Store Named Attribute.003'].inputs[1])
+    ng.links.new(ng.nodes['Store Named Attribute.001'].outputs[0], ng.nodes['Store Named Attribute.006'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.010'].outputs[0], ng.nodes['Store Named Attribute.006'].inputs[3])
+    ng.links.new(ng.nodes['Group Input'].outputs[10], ng.nodes['Vector Math.010'].inputs[0])
+    ng.links.new(ng.nodes['Simulation Input'].outputs[0], ng.nodes['Vector Math.010'].inputs[1])
+    ng.links.new(ng.nodes['Vector Math.002'].outputs[0], ng.nodes['Vector Math.011'].inputs[0])
+    ng.links.new(ng.nodes['Named Attribute.007'].outputs[0], ng.nodes['Vector Math.011'].inputs[1])
+    ng.links.new(ng.nodes['Store Named Attribute.005'].outputs[0], ng.nodes['Store Named Attribute.007'].inputs[0])
+    ng.links.new(ng.nodes['Named Attribute.008'].outputs[0], ng.nodes['Compare.003'].inputs[0])
+    ng.links.new(ng.nodes['Compare.003'].outputs[0], ng.nodes['Store Named Attribute.007'].inputs[1])
+    ng.links.new(ng.nodes['已命名属性'].outputs[0], ng.nodes['Group Output'].inputs[5])
+    ng.links.new(ng.nodes['切换'].outputs[0], ng.nodes['转接点'].inputs[0])
+    ng.links.new(ng.nodes['场景时间'].outputs[1], ng.nodes['比较'].inputs[0])
+    ng.links.new(ng.nodes['场景时间.001'].outputs[1], ng.nodes['比较.001'].inputs[0])
+    ng.links.new(ng.nodes['比较'].outputs[0], ng.nodes['布尔运算'].inputs[0])
+    ng.links.new(ng.nodes['比较.001'].outputs[0], ng.nodes['布尔运算'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['转接点.001'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[3], ng.nodes['运算'].inputs[0])
+    ng.links.new(ng.nodes['布尔运算'].outputs[0], ng.nodes['运算'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[5], ng.nodes['比较'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[6], ng.nodes['比较.001'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['切换'].inputs[0])
+    ng.links.new(ng.nodes['运算'].outputs[0], ng.nodes['切换'].inputs[2])
+    ng.links.new(ng.nodes['Group Input'].outputs[3], ng.nodes['切换'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['切换.002'].inputs[0])
+    ng.links.new(ng.nodes['Math.004'].outputs[0], ng.nodes['Store Named Attribute'].inputs[3])
+    ng.links.new(ng.nodes['Group Input'].outputs[7], ng.nodes['切换.002'].inputs[2])
+    ng.links.new(ng.nodes['切换.002'].outputs[0], ng.nodes['Map Range'].inputs[2])
+    ng.links.new(ng.nodes['白噪波纹理'].outputs[1], ng.nodes['Store Named Attribute.007'].inputs[3])
+    ng.links.new(ng.nodes['Simulation Input'].outputs[1], ng.nodes['Store Named Attribute.001'].inputs[0])
+    ng.links.new(ng.nodes['Set Position.001'].outputs[0], ng.nodes['Join Geometry.001'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.011'].outputs[0], ng.nodes['Group Output'].inputs[4])
+    ng.links.new(ng.nodes['Join Geometry.001'].outputs[0], ng.nodes['Store Named Attribute.008'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[8], ng.nodes['Math.005'].inputs[1])
+    ng.links.new(ng.nodes['Named Attribute.007'].outputs[0], ng.nodes['Store Named Attribute.008'].inputs[3])
+    ng.links.new(ng.nodes['Store Named Attribute'].outputs[0], ng.nodes['Store Named Attribute.004'].inputs[0])
+    ng.links.new(ng.nodes['Store Named Attribute.008'].outputs[0], ng.nodes['Store Named Attribute.003'].inputs[0])
+    ng.links.new(ng.nodes['Store Named Attribute.003'].outputs[0], ng.nodes['Store Named Attribute.005'].inputs[0])
+    ng.links.new(ng.nodes['Named Attribute.003'].outputs[0], ng.nodes['空气粘度'].inputs[0])
+    ng.links.new(ng.nodes['空气粘度'].outputs[0], ng.nodes['Vector Math.002'].inputs[1])
+    ng.links.new(ng.nodes['Switch.005'].outputs[0], ng.nodes['空气粘度'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[16], ng.nodes['Switch.005'].inputs[2])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['Switch.005'].inputs[0])
+    ng.links.new(ng.nodes['Switch.001'].outputs[0], ng.nodes['切换.001'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['切换.001'].inputs[0])
+    ng.links.new(ng.nodes['Vector Math.011'].outputs[0], ng.nodes['对齐旋转至矢量'].inputs[2])
+    ng.links.new(ng.nodes['对齐旋转至矢量'].outputs[0], ng.nodes['切换.001'].inputs[2])
+    # ---- 物体实例化（10 节点）----
+    ng = bpy.data.node_groups.new('物体实例化', 'GeometryNodeTree')
+    out['物体实例化'] = ng
+    s = ng.interface.new_socket('实例', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    s = ng.interface.new_socket('点', in_out='INPUT', socket_type='NodeSocketGeometry')
+    s = ng.interface.new_socket('物体', in_out='INPUT', socket_type='NodeSocketObject')
+    s = ng.interface.new_socket('缩放', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('缩放系数', in_out='INPUT', socket_type='NodeSocketFloat')
+    s = ng.interface.new_socket('旋转', in_out='INPUT', socket_type='NodeSocketRotation')
+    s = ng.interface.new_socket('缩放随机', in_out='INPUT', socket_type='NodeSocketBool')
+    s = ng.interface.new_socket('在视图中使用代理', in_out='INPUT', socket_type='NodeSocketBool')
+    n = ng.nodes.new('NodeGroupOutput')
+    n.name = 'Group Output'
+    n.location = (730.2, 31.9)
+    n.warning_propagation = 'ALL'
+    n.is_active_output = True
+    n = ng.nodes.new('NodeGroupInput')
+    n.name = 'Group Input'
+    n.location = (-278.1, 35.5)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeInstanceOnPoints')
+    n.name = 'Instance on Points'
+    n.location = (232.1, 21.7)
+    n.warning_propagation = 'ALL'
+    n.inputs[1].default_value = True
+    n.inputs[3].default_value = True
+    n.inputs[4].default_value = 0
+    n = ng.nodes.new('FunctionNodeRandomValue')
+    n.name = 'Random Value'
+    n.location = (-74.7, 2.0)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[0].default_value = 0.0
+    n.inputs[2].default_value = 0
+    n.inputs[3].default_value = 0
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = 'Math'
+    n.location = (77.9, 43.8)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch'
+    n.location = (75.0, 7.3)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'FLOAT'
+    n = ng.nodes.new('GeometryNodeObjectInfo')
+    n.name = '物体信息'
+    n.location = (-72.6, 45.0)
+    n.warning_propagation = 'ALL'
+    n.transform_space = 'ORIGINAL'
+    n.inputs[1].default_value = True
+    n = ng.nodes.new('GeometryNodeIsViewport')
+    n.name = 'Is Viewport'
+    n.location = (380.0, 0.7)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.001'
+    n.location = (380.0, 43.6)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'GEOMETRY'
+    n = ng.nodes.new('GeometryNodeSwitch')
+    n.name = 'Switch.002'
+    n.location = (536.8, 46.1)
+    n.warning_propagation = 'ALL'
+    n.input_type = 'GEOMETRY'
+    ng.links.new(ng.nodes['Random Value'].outputs[0], ng.nodes['Switch'].inputs[2])
+    ng.links.new(ng.nodes['Switch'].outputs[0], ng.nodes['Math'].inputs[0])
+    ng.links.new(ng.nodes['Math'].outputs[0], ng.nodes['Instance on Points'].inputs[6])
+    ng.links.new(ng.nodes['Group Input'].outputs[0], ng.nodes['Instance on Points'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[3], ng.nodes['Math'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[2], ng.nodes['Switch'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[2], ng.nodes['Random Value'].inputs[1])
+    ng.links.new(ng.nodes['Group Input'].outputs[5], ng.nodes['Switch'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[4], ng.nodes['Instance on Points'].inputs[5])
+    ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['物体信息'].inputs[0])
+    ng.links.new(ng.nodes['物体信息'].outputs[4], ng.nodes['Instance on Points'].inputs[2])
+    ng.links.new(ng.nodes['Is Viewport'].outputs[0], ng.nodes['Switch.001'].inputs[0])
+    ng.links.new(ng.nodes['Switch.001'].outputs[0], ng.nodes['Switch.002'].inputs[2])
+    ng.links.new(ng.nodes['Group Input'].outputs[0], ng.nodes['Switch.001'].inputs[2])
+    ng.links.new(ng.nodes['Instance on Points'].outputs[0], ng.nodes['Switch.001'].inputs[1])
+    ng.links.new(ng.nodes['Instance on Points'].outputs[0], ng.nodes['Switch.002'].inputs[1])
+    ng.links.new(ng.nodes['Switch.002'].outputs[0], ng.nodes['Group Output'].inputs[0])
+    ng.links.new(ng.nodes['Group Input'].outputs[6], ng.nodes['Switch.002'].inputs[0])
+    # ---- NG_CoreFX（26 节点）----
+    ng = bpy.data.node_groups.new('NG_CoreFX', 'GeometryNodeTree')
+    out['NG_CoreFX'] = ng
+    s = ng.interface.new_socket('几何数据', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    n = ng.nodes.new('NodeGroupOutput')
+    n.name = '组输出'
+    n.location = (900.0, 0.0)
+    n.warning_propagation = 'ALL'
+    n.is_active_output = True
+    n = ng.nodes.new('GeometryNodeObjectInfo')
+    n.name = '物体信息'
+    n.location = (-700.0, 300.0)
+    n.warning_propagation = 'ALL'
+    n.transform_space = 'RELATIVE'
+    n.inputs[1].default_value = False
+    n = ng.nodes.new('GeometryNodeGroup')
+    n.name = '简易粒子系统'
+    n.location = (-350.0, 300.0)
+    n.warning_propagation = 'ALL'
+    n.node_tree = out['简易粒子系统']
+    n.inputs[1].default_value = True
+    n.inputs[2].default_value = False
+    n.inputs[3].default_value = 500.0
+    n.inputs[4].default_value = 133
+    n.inputs[5].default_value = 0
+    n.inputs[6].default_value = 1000
+    n.inputs[7].default_value = 1000.0
+    n.inputs[8].default_value = 0.10000000149011612
+    n.inputs[10].default_value = [0.0, 0.0, 0.0]
+    n.inputs[11].default_value = [0.0, 0.0, 0.0]
+    n.inputs[13].default_value = [0.0, 0.0, 0.0]
+    n.inputs[14].default_value = 1.0
+    n.inputs[15].default_value = 1.0
+    n.inputs[16].default_value = 0.0
+    n.inputs[17].default_value = [0.0, 0.0, 0.0, 1.0]
+    n = ng.nodes.new('GeometryNodeGroup')
+    n.name = '物体实例化'
+    n.location = (350.0, 300.0)
+    n.warning_propagation = 'ALL'
+    n.node_tree = out['物体实例化']
+    n.inputs[2].default_value = 1.0
+    n.inputs[5].default_value = False
+    n.inputs[6].default_value = False
+    n = ng.nodes.new('GeometryNodeObjectInfo')
+    n.name = '物体信息.001'
+    n.location = (-700.0, -100.0)
+    n.warning_propagation = 'ALL'
+    n.transform_space = 'RELATIVE'
+    n.inputs[1].default_value = False
+    n = ng.nodes.new('ShaderNodeCombineXYZ')
+    n.name = '合并 XYZ'
+    n.location = (-700.0, -350.0)
+    n.warning_propagation = 'ALL'
+    n.inputs[0].default_value = -1.2699999809265137
+    n.inputs[1].default_value = 0.8299999833106995
+    n.inputs[2].default_value = -6.599999904632568
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '矢量运算'
+    n.location = (-450.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SUBTRACT'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '矢量运算.001'
+    n.location = (-220.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'NORMALIZE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '矢量运算.002'
+    n.location = (0.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SCALE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('FunctionNodeRandomValue')
+    n.name = '尺寸随机'
+    n.location = (20.0, -430.0)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[0].default_value = 0.0
+    n.inputs[1].default_value = 1.0
+    n.inputs[2].default_value = 0
+    n.inputs[3].default_value = 170
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = '尺寸映射'
+    n.location = (270.0, -430.0)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'LINEAR'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 1.0
+    n.inputs[3].default_value = 0.004999999888241291
+    n.inputs[4].default_value = 0.009999999776482582
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('GeometryNodeObjectInfo')
+    n.name = 'OI_显示区域'
+    n.location = (-500.0, -650.0)
+    n.warning_propagation = 'ALL'
+    n.transform_space = 'RELATIVE'
+    n.inputs[1].default_value = False
+    n = ng.nodes.new('GeometryNodeInputPosition')
+    n.name = '粒子位置'
+    n.location = (-500.0, -800.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '尺寸×区域'
+    n.location = (490.0, -500.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('FunctionNodeRandomValue')
+    n.name = '速度随机'
+    n.location = (20.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT_VECTOR'
+    n.inputs[0].default_value = [-1.0, -1.0, -1.0]
+    n.inputs[1].default_value = [1.0, 1.0, 1.0]
+    n.inputs[2].default_value = 0
+    n.inputs[3].default_value = 206
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '速度平面'
+    n.location = (250.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = [1.0, 1.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '随机速度幅度'
+    n.location = (480.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SCALE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 0.20000000298023224
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '速度合成'
+    n.location = (710.0, -150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('GeometryNodeRaycast')
+    n.name = '内外检测'
+    n.location = (-20.0, -900.0)
+    n.warning_propagation = 'ALL'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 'Interpolated'
+    n.inputs[4].default_value = [0.0, 0.0, 1.0]
+    n.inputs[5].default_value = 50.0
+    n = ng.nodes.new('GeometryNodeProximity')
+    n.name = '表面距离'
+    n.location = (-20.0, -700.0)
+    n.warning_propagation = 'ALL'
+    n.target_element = 'FACES'
+    n.inputs[1].default_value = 0
+    n.inputs[3].default_value = 0
+    n = ng.nodes.new('ShaderNodeSeparateXYZ')
+    n.name = '命中法线Z'
+    n.location = (210.0, -1050.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '顶面判定'
+    n.location = (430.0, -1050.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'GREATER_THAN'
+    n.inputs[1].default_value = 0.5
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '外部标记'
+    n.location = (650.0, -1050.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SUBTRACT'
+    n.inputs[0].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '外部距离'
+    n.location = (870.0, -900.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '杀死距离'
+    n.location = (650.0, -1250.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'DIVIDE'
+    n.inputs[0].default_value = 1.0
+    n.inputs[1].default_value = 1.2200000286102295
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = '区域淡出'
+    n.location = (1090.0, -900.0)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'LINEAR'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[3].default_value = 1.0
+    n.inputs[4].default_value = 0.0
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['矢量运算'].inputs[0])
+    ng.links.new(ng.nodes['合并 XYZ'].outputs[0], ng.nodes['矢量运算'].inputs[1])
+    ng.links.new(ng.nodes['矢量运算'].outputs[0], ng.nodes['矢量运算.001'].inputs[0])
+    ng.links.new(ng.nodes['矢量运算.001'].outputs[0], ng.nodes['矢量运算.002'].inputs[0])
+    ng.links.new(ng.nodes['简易粒子系统'].outputs[0], ng.nodes['物体实例化'].inputs[0])
+    ng.links.new(ng.nodes['尺寸随机'].outputs[0], ng.nodes['尺寸映射'].inputs[0])
+    ng.links.new(ng.nodes['尺寸映射'].outputs[0], ng.nodes['尺寸×区域'].inputs[0])
+    ng.links.new(ng.nodes['尺寸×区域'].outputs[0], ng.nodes['物体实例化'].inputs[3])
+    ng.links.new(ng.nodes['速度随机'].outputs[0], ng.nodes['速度平面'].inputs[0])
+    ng.links.new(ng.nodes['速度平面'].outputs[0], ng.nodes['随机速度幅度'].inputs[0])
+    ng.links.new(ng.nodes['矢量运算.002'].outputs[0], ng.nodes['速度合成'].inputs[0])
+    ng.links.new(ng.nodes['随机速度幅度'].outputs[0], ng.nodes['速度合成'].inputs[1])
+    ng.links.new(ng.nodes['速度合成'].outputs[0], ng.nodes['简易粒子系统'].inputs[9])
+    ng.links.new(ng.nodes['OI_显示区域'].outputs[4], ng.nodes['内外检测'].inputs[0])
+    ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['内外检测'].inputs[3])
+    ng.links.new(ng.nodes['OI_显示区域'].outputs[4], ng.nodes['表面距离'].inputs[0])
+    ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['表面距离'].inputs[2])
+    ng.links.new(ng.nodes['内外检测'].outputs[2], ng.nodes['命中法线Z'].inputs[0])
+    ng.links.new(ng.nodes['命中法线Z'].outputs[2], ng.nodes['顶面判定'].inputs[0])
+    ng.links.new(ng.nodes['顶面判定'].outputs[0], ng.nodes['外部标记'].inputs[1])
+    ng.links.new(ng.nodes['表面距离'].outputs[1], ng.nodes['外部距离'].inputs[0])
+    ng.links.new(ng.nodes['外部标记'].outputs[0], ng.nodes['外部距离'].inputs[1])
+    ng.links.new(ng.nodes['外部距离'].outputs[0], ng.nodes['区域淡出'].inputs[0])
+    ng.links.new(ng.nodes['杀死距离'].outputs[0], ng.nodes['区域淡出'].inputs[2])
+    ng.links.new(ng.nodes['区域淡出'].outputs[0], ng.nodes['尺寸×区域'].inputs[1])
+    ng.links.new(ng.nodes['物体实例化'].outputs[0], ng.nodes['组输出'].inputs[0])
+    ng.links.new(ng.nodes['物体信息'].outputs[4], ng.nodes['简易粒子系统'].inputs[0])
+    return out
+
+# ==== END GENERATED ====
+
+
+
+
+def install_drivers(c, ng):
+    """按 DRIVER_SPECS 建全部属性驱动，返回成功条数"""
+    n = 0
+    for prop, path, var, expr in DRIVER_SPECS:
+        try:
+            fc = ng.driver_add(path)
+            d = fc.driver
+            d.type = 'SCRIPTED'
+            while len(d.variables):
+                d.variables.remove(d.variables[0])
+            v = d.variables.new()
+            v.name = var
+            v.type = 'SINGLE_PROP'
+            v.targets[0].id = c
+            v.targets[0].data_path = '["%s"]' % prop
+            d.expression = expr
+            n += 1
+        except Exception as ex:
+            log("驱动创建失败:", path, ex)
+    return n
+
+
+def build_system():
+    """在当前文件里从零搭一套粒子系统（节点树由同目录 .py 模块用代码构建）"""
+    if node_group() is not None:
+        return False, "当前文件已有 %s，无需初始化" % NG_NAME
+    try:
+        built = build_nodes()
+    except Exception as ex:
+        return False, "节点树构建失败：%s" % ex
+    ng = built.get(NG_NAME) or bpy.data.node_groups.get(NG_NAME)
+    if ng is None:
+        return False, "模块没有构建出 %s" % NG_NAME
+
+    # 集合
+    c = bpy.data.collections.get(COLL_NAME)
+    if c is None:
+        c = bpy.data.collections.new(COLL_NAME)
+    try:
+        bpy.context.scene.collection.children.link(c)
+    except RuntimeError:
+        pass  # 已经挂载过
+    except Exception as ex:
+        log("集合挂载失败:", ex)
+
+    # 载体
+    me = bpy.data.meshes.new(CARRIER_NAME)
+    carrier_ob = bpy.data.objects.new(CARRIER_NAME, me)
+    c.objects.link(carrier_ob)
+    mod = carrier_ob.modifiers.new(MOD_NAME, 'NODES')
+    mod.node_group = ng
+    try:
+        mod.bake_directory = "//bakes/particles"
+        mod.bake_target = 'DISK'
+    except Exception as ex:
+        log("烘焙目录设置失败:", ex)
+
+    # 复用已有同名对象（重复初始化时不会造出 .001）
+    for name in (EMITTER, REGION, DIRECTION, CTRL_NAME):
+        ob = bpy.data.objects.get(name)
+        if ob is None:
+            kind = {EMITTER: "EMITTER", REGION: "REGION",
+                    DIRECTION: "DIRECTION", CTRL_NAME: "CTRL"}.get(name)
+            if kind:
+                ok, msg = add_control(kind, name=name)
+                if not ok:
+                    return False, msg
+                ob = bpy.data.objects.get(name)
+        if ob is None:
+            continue
+        for col in list(ob.users_collection):
+            try:
+                col.objects.unlink(ob)
+            except RuntimeError:
+                pass
+        try:
+            c.objects.link(ob)
+        except RuntimeError:
+            pass
+        try:
+            ob.hide_set(False)
+        except RuntimeError as ex:
+            log("取消隐藏失败（对象不在视图层？）:", ob.name, ex)
+
+    # 实例小球：代码生成 icosphere，不依赖任何资产
+    ball = bpy.data.objects.get(BALL_OBJ)
+    if ball is None:
+        me_ball = bpy.data.meshes.new(BALL_OBJ)
+        try:
+            import bmesh
+            bm = bmesh.new()
+            bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)
+            bm.to_mesh(me_ball)
+            bm.free()
+        except Exception as ex:
+            log("小球生成失败，改用空网格:", ex)
+        ball = bpy.data.objects.new(BALL_OBJ, me_ball)
+        c.objects.link(ball)
+    if ball is not None:
+        ball.hide_render = True
+
+    # 尺寸对齐当前工程
+    if bpy.data.objects.get(EMITTER):
+        bpy.data.objects[EMITTER].scale = (1.6, 2.508, 1.0)
+    if bpy.data.objects.get(REGION):
+        bpy.data.objects[REGION].scale = (1.76, 1.12, 1.16)
+
+    # 绑定
+    for node_name, obj_name in ((NODE_EMITTER, EMITTER),
+                                (NODE_REGION, REGION),
+                                (NODE_DIRECTION, DIRECTION)):
+        node = ng.nodes.get(node_name)
+        ob = bpy.data.objects.get(obj_name)
+        if node is None or ob is None:
+            log("绑定跳过:", node_name, obj_name)
+            continue
+        try:
+            node.inputs["Object"].default_value = ob
+        except Exception as ex:
+            log("绑定失败:", node_name, ex)
+    inst = ng.nodes.get("物体实例化")
+    if inst is not None and ball is not None:
+        try:
+            inst.inputs["物体"].default_value = ball
+        except Exception as ex:
+            log("实例物体绑定失败:", ex)
+
+    # 参数与驱动
+    ctrl_ob = bpy.data.objects[CTRL_NAME]
+    for k, v in DEFAULT_PARAMS.items():
+        ctrl_ob[k] = float(v)
+    for k, v in DEFAULT_EXTRA.items():
+        ctrl_ob[k] = float(v)
+    n = install_drivers(ctrl_ob, ng)
+    try:
+        ensure_damping_param()
+        apply_damping()
+    except Exception as ex:
+        log("阻尼初始化失败:", ex)
+    try:
+        bpy.context.view_layer.objects.active = ctrl_ob
+    except Exception:
+        pass
+    return True, "已创建粒子系统：%d 条驱动、4 个控制部件" % n
+
+
+# ---------------- 绑定 / 添加 ----------------
+def bind_active(target):
+    """把当前选中的对象接到节点组对应的引用槽上"""
+    ng = node_group()
+    ob = bpy.context.active_object
+    if not ng or not ob:
+        return False, "先选中一个对象"
+    node_name = {"EMITTER": NODE_EMITTER, "REGION": NODE_REGION,
+                 "DIRECTION": NODE_DIRECTION}.get(target)
+    node = ng.nodes.get(node_name)
+    if node is None:
+        return False, "找不到节点 %s" % node_name
+    try:
+        node.inputs["Object"].default_value = ob
+    except Exception as ex:
+        return False, "绑定失败: %s" % ex
+    return True, "%s 已设为%s" % (ob.name, {"EMITTER": "发射体", "REGION": "显示区域",
+                                            "DIRECTION": "发射方向"}[target])
+
+
+def current_binding(target):
+    ng = node_group()
+    node_name = {"EMITTER": NODE_EMITTER, "REGION": NODE_REGION,
+                 "DIRECTION": NODE_DIRECTION}.get(target)
+    node = ng.nodes.get(node_name) if ng else None
+    if node is None:
+        return None
+    try:
+        return node.inputs["Object"].default_value
+    except Exception:
+        return None
+
+
+def add_control(kind, name=None):
+    """新建控制部件。只用 bpy.data，不依赖 bpy.ops / 当前模式 / 活动集合"""
+    import math
+    c = coll()
+    data = None
+    empty_type = None
+    default_name = {
+        'EMITTER': "CTRL_发射圆盘.新建",
+        'REGION': "CTRL_显示区域.新建",
+        'DIRECTION': "CTRL_发射方向.新建",
+        'CTRL': "CTRL_参数.新建",
+    }.get(kind)
+    if default_name is None:
+        return False, "未知类型 %s" % kind
+    name = name or default_name
+    if kind == 'EMITTER':
+        verts = [(0.5 * math.cos(2 * math.pi * i / 32),
+                  0.5 * math.sin(2 * math.pi * i / 32), 0.0) for i in range(32)]
+        data = bpy.data.meshes.new(name)
+        data.from_pydata(verts, [], [list(range(32))])
+        data.update()
+    elif kind == 'REGION':
+        v = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+        f = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 2, 6, 4),
+             (1, 5, 7, 3), (0, 4, 5, 1), (2, 3, 7, 6)]
+        data = bpy.data.meshes.new(name)
+        data.from_pydata(v, [], f)
+        data.update()
+    elif kind == 'DIRECTION':
+        empty_type = 'ARROWS'
+    elif kind == 'CTRL':
+        empty_type = 'CUBE'
+    if c is None:
+        return False, "找不到集合"
+
+    ob = bpy.data.objects.new(name, data)
+    if data is None:
+        ob.empty_display_type = empty_type
+        ob.empty_display_size = 0.5
+    c.objects.link(ob)
+    if kind == 'REGION':
+        ob.scale = (1.0, 1.0, 0.25)
+    ob.show_name = True
+    ob.display_type = 'WIRE'
+    return True, "已添加 %s" % ob.name
+
+
+# ---------------- 操作符 ----------------
+class CPC_OT_set_emit_mode(bpy.types.Operator):
+    bl_idname = "cpc.set_emit_mode"
+    bl_label = "发射模式"
+    bl_description = "切换发射方式：表面 / 体积 / 毛发"
+    bl_options = {'REGISTER', 'UNDO'}
+    mode: StringProperty(default="SURFACE")
+
+    def execute(self, context):
+        if not set_emit_mode(self.mode):
+            self.report({'ERROR'}, "设置失败，找不到发射相关 socket")
+            return {'CANCELLED'}
+        clear_cache()
+        self.report({'INFO'}, "发射模式：%s（缓存已清）" % emit_label())
+        redraw_ui()
+        return {'FINISHED'}
+
+
+class CPC_MT_emit_mode(bpy.types.Menu):
+    bl_idname = "CPC_MT_emit_mode"
+    bl_label = "发射模式"
+
+    def draw(self, context):
+        cur = emit_mode()
+        for key, label, _e, _v in EMIT_MODES:
+            self.layout.operator(
+                "cpc.set_emit_mode", text=label,
+                icon='CHECKMARK' if key == cur else 'BLANK1').mode = key
+
+
+class CPC_OT_apply_damp(bpy.types.Operator):
+    bl_idname = "cpc.apply_damp"
+    bl_label = "应用阻尼并清缓存"
+    bl_description = "把面板里的空气阻力写进节点组，并清空模拟缓存（阻尼变了必须重算）"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        apply_damping()
+        clear_cache()
+        self.report({'INFO'}, "阻尼 k=%.5f 已应用（约 %d 帧减速到 5%%），缓存已清"
+                    % (damp_k(), int(damp_frames())))
+        redraw_ui()
+        return {'FINISHED'}
+
+
+class CPC_OT_set_layout(bpy.types.Operator):
+    bl_idname = "cpc.set_layout"
+    bl_label = "面板布局"
+    bl_description = "参数面板单列 / 双列切换"
+    bl_options = {'REGISTER', 'UNDO'}
+    two_col: BoolProperty(default=True)
+
+    def execute(self, context):
+        c = ctrl()
+        if not c:
+            self.report({'ERROR'}, "找不到 %s" % CTRL_NAME)
+            return {'CANCELLED'}
+        c["面板_双列"] = 1.0 if self.two_col else 0.0
+        redraw_ui()
+        return {'FINISHED'}
+
+
+class CPC_OT_set_damp(bpy.types.Operator):
+    bl_idname = "cpc.set_damp"
+    bl_label = "快捷阻尼"
+    bl_description = "一键切换阻尼档位（应用并清缓存）"
+    bl_options = {'REGISTER', 'UNDO'}
+    value: FloatProperty(default=0.0, min=0.0, max=100.0)
+
+    def execute(self, context):
+        c = ctrl()
+        if not c:
+            self.report({'ERROR'}, "找不到 %s" % CTRL_NAME)
+            return {'CANCELLED'}
+        c[DAMP_KEY] = self.value
+        apply_damping()
+        clear_cache()
+        self.report({'INFO'}, "阻尼已设为 %.0f，缓存已清" % self.value)
+        redraw_ui()
+        return {'FINISHED'}
+
+
+class CPC_OT_preset_save(bpy.types.Operator):
+    bl_idname = "cpc.preset_save"
+    bl_label = "保存参数预设"
+    bl_options = {'REGISTER', 'UNDO'}
+    slot: StringProperty(default="1")
+
+    def execute(self, context):
+        c = ctrl()
+        if not c:
+            return {'CANCELLED'}
+        data = {}
+        for k in PRESET_KEYS:
+            if k in c.keys():
+                try:
+                    data[k] = float(c[k])
+                except (TypeError, ValueError):
+                    pass
+        c["预设_%s" % self.slot] = json.dumps(data, ensure_ascii=False)
+        self.report({'INFO'}, "已存到预设 %s（%d 项）" % (self.slot, len(data)))
+        redraw_ui()
+        return {'FINISHED'}
+
+
+class CPC_OT_preset_load(bpy.types.Operator):
+    bl_idname = "cpc.preset_load"
+    bl_label = "读取参数预设"
+    bl_options = {'REGISTER', 'UNDO'}
+    slot: StringProperty(default="1")
+
+    def execute(self, context):
+        c = ctrl()
+        key = "预设_%s" % self.slot
+        if not c or key not in c.keys():
+            self.report({'WARNING'}, "预设 %s 是空的" % self.slot)
+            return {'CANCELLED'}
+        try:
+            data = json.loads(str(c[key]))
+        except Exception as ex:
+            self.report({'ERROR'}, "预设 %s 损坏：%s" % (self.slot, ex))
+            return {'CANCELLED'}
+        n = 0
+        for k, v in data.items():
+            if k in c.keys():
+                c[k] = v
+                n += 1
+        apply_damping()
+        clear_cache()
+        self.report({'INFO'}, "已读取预设 %s（%d 项），缓存已清" % (self.slot, n))
+        redraw_ui()
+        return {'FINISHED'}
+
+
+class CPC_OT_build_system(bpy.types.Operator):
+    bl_idname = "cpc.build_system"
+    bl_label = "初始化粒子系统"
+    bl_description = "在当前文件里从零搭一套粒子系统（节点组、载体、控制部件、驱动）"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ok, msg = build_system()
+        self.report({'INFO'} if ok else {'ERROR'}, msg)
+        redraw_ui()
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
+class CPC_OT_add(bpy.types.Operator):
+    bl_idname = "cpc.add_control"
+    bl_label = "添加控制部件"
+    bl_options = {'REGISTER', 'UNDO'}
+    kind: StringProperty(default='EMITTER')
+
+    def execute(self, context):
+        ok, msg = add_control(self.kind)
+        self.report({'INFO'} if ok else {'ERROR'}, msg)
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
+class CPC_OT_bind(bpy.types.Operator):
+    bl_idname = "cpc.bind"
+    bl_label = "绑定到节点"
+    bl_options = {'REGISTER', 'UNDO'}
+    target: StringProperty(default='EMITTER')
+
+    def execute(self, context):
+        ok, msg = bind_active(self.target)
+        self.report({'INFO'} if ok else {'ERROR'}, msg)
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
+class CPC_OT_select(bpy.types.Operator):
+    bl_idname = "cpc.select"
+    bl_label = "选中"
+    bl_options = {'REGISTER'}
+    name: StringProperty()
+
+    def execute(self, context):
+        ob = bpy.data.objects.get(self.name)
+        if not ob:
+            self.report({'WARNING'}, "对象不存在：%s" % self.name)
+            return {'CANCELLED'}
+        try:
+            if context.mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode='OBJECT')
+        except Exception as ex:
+            log("切换物体模式失败:", ex)
+        for o in context.view_layer.objects:
+            try:
+                o.select_set(False)
+            except RuntimeError:
+                pass
+        try:
+            ob.hide_set(False)
+        except Exception as ex:
+            log("取消隐藏失败:", ex)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        return {'FINISHED'}
+
+
+class CPC_OT_clear(bpy.types.Operator):
+    bl_idname = "cpc.clear_cache"
+    bl_label = "清除缓存"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        ok = clear_cache()
+        self.report({'INFO'} if ok else {'ERROR'}, "已清除" if ok else "清除失败")
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
+class CPC_OT_bake(bpy.types.Operator):
+    """逐帧预热并显示进度，最后写入磁盘缓存"""
+    bl_idname = "cpc.bake"
+    bl_label = "烘焙（带进度）"
+    bl_options = {'REGISTER'}
+
+    _timer = None
+    _cur = 0
+    _start = 0
+    _end = 0
+
+    _via_confirm = False
+
+    def execute(self, context):
+        # 从二次确认弹窗回来时启动模态；否则（无窗口调用）走同步烘焙
+        if self._via_confirm:
+            return self._begin(context)
+        s, e = bake_range()
+        set_progress(0, max(1, e - s), "写入磁盘…")
+        ok = bake_cache()
+        set_progress(e - s, max(1, e - s), "完成" if ok else "失败")
+        self.report({'INFO'} if ok else {'ERROR'}, "烘焙完成" if ok else "烘焙失败")
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+    def invoke(self, context, event):
+        ob, mod = carrier(), modifier()
+        if not ob or not mod:
+            self.report({'ERROR'}, "找不到粒子载体")
+            return {'CANCELLED'}
+        if _busy["flag"]:
+            self.report({'WARNING'}, "正在烘焙中")
+            return {'CANCELLED'}
+        est = estimate_bake_gb()
+        if est >= BAKECONFIRM_GB:
+            self._via_confirm = True
+            try:
+                return context.window_manager.invoke_confirm(
+                    self, event, title="烘焙体积提醒",
+                    message="按当前密度与帧数，预计占用 %.2f GB 磁盘，继续？" % est)
+            except Exception as ex:
+                log("确认弹窗不可用，直接烘焙:", ex)
+        return self._begin(context)
+
+    def _begin(self, context):
+        s, e = bake_range()
+        clear_cache()
+        self._start, self._end = s, e
+        self._cur = s
+        _busy["flag"] = True
+        set_progress(0, max(1, e - s), "预热中 %d/%d" % (s, e))
+        try:
+            context.scene.frame_set(s)
+        except Exception as ex:
+            log("跳到起始帧失败:", ex)
+        wm = context.window_manager
+        self._timer = wm.event_timer_add(0.01, window=context.window)
+        wm.modal_handler_add(self)
+        redraw_ui()
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if event.type in {'ESC', 'RIGHTMOUSE'}:
+            return self._finish(context, cancelled=True)
+        if event.type != 'TIMER':
+            return {'PASS_THROUGH'}
+        total = max(1, self._end - self._start)
+        step = max(1, int(total / 50))
+        remain = self._end - self._cur
+        for _ in range(min(step, remain)):
+            self._cur += 1
+            context.scene.frame_set(self._cur)
+        try:
+            context.view_layer.update()
+        except Exception:
+            pass
+        set_progress(self._cur - self._start, total,
+                     "预热中 %d/%d" % (self._cur, self._end))
+        redraw_ui()
+        if self._cur >= self._end:
+            return self._finish(context, cancelled=False)
+        return {'RUNNING_MODAL'}
+
+    def _finish(self, context, cancelled=False):
+        wm = context.window_manager
+        if self._timer is not None:
+            try:
+                wm.event_timer_remove(self._timer)
+            except Exception:
+                pass
+            self._timer = None
+        if cancelled:
+            _busy["flag"] = False
+            set_progress(0, 1, "已取消")
+            redraw_ui()
+            return {'CANCELLED'}
+        set_progress(1, 1, "写入磁盘…")
+        redraw_ui()
+        ok = bake_cache()
+        set_progress(1, 1, "完成" if ok else "写入失败")
+        _busy["flag"] = False
+        redraw_ui()
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
+# ---------------- 面板 ----------------
+def _select_button(row, name):
+    """一行的"跳转到对象"按钮"""
+    op = row.operator("cpc.select", text="",
+                      icon='RESTRICT_SELECT_OFF')
+    op.name = name
+
+
+def _draw_params(layout, c, keys):
+    for key, label in keys:
+        if key in c.keys():
+            layout.prop(c, '["%s"]' % key, text=label,
+                        slider=(key == DAMP_KEY))
+
+
+def _draw_params_two_col(layout, c, groups):
+    """两列布局：按"组对"逐行渲染，行数不足的一侧补空行，保证组标题左右对齐"""
+    def count(grp):
+        return sum(1 for k, _l in grp[1] if k in c.keys())
+
+    pairs = [(groups[i], groups[i + 1] if i + 1 < len(groups) else None)
+             for i in range(0, len(groups), 2)]
+
+    for left_g, right_g in pairs:
+        n_max = max(count(left_g), count(right_g) if right_g else 0)
+        row = layout.row(align=True)
+        for grp in (left_g, right_g):
+            col = row.column(align=True)
+            if grp is None:
+                col.label(text=" ")
+                for _ in range(n_max):
+                    col.label(text="")
+                continue
+            col.label(text=grp[0])
+            n = 0
+            for key, label in grp[1]:
+                if key in c.keys():
+                    col.prop(c, '["%s"]' % key, text=label,
+                             slider=(key == DAMP_KEY))
+                    n += 1
+            # 补齐空行，让下一对标题仍然左右对齐
+            for _ in range(n_max - n):
+                col.label(text="")
+        if right_g is None:
+            row.column().label(text=" ")
+
+
+class CPC_PT_main(bpy.types.Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "粒子"
+    bl_label = "Cherrivalier 粒子"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text="添加内容 →", icon='ADD')
+        layout.label(text="选中控制物件后在这里改参数", icon='INFO')
+
+
+class CPC_PT_add(bpy.types.Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "粒子"
+    bl_parent_id = "CPC_PT_main"
+    bl_label = "① 添加内容"
+
+    def draw(self, context):
+        layout = self.layout
+        has_ng = node_group() is not None
+        has_carrier = carrier() is not None
+        if not has_ng:
+            box = layout.box()
+            box.label(text="还没有粒子系统", icon='ERROR')
+            box.operator("cpc.build_system", icon='ADD',
+                         text="初始化粒子系统")
+            box.label(text="会创建节点组、载体与 4 个控制部件", icon='BLANK1')
+            layout.separator()
+        elif not has_carrier:
+            box = layout.box()
+            box.label(text="节点组在，但缺少载体对象", icon='ERROR')
+            box.label(text="%s 不存在或被删除" % CARRIER_NAME, icon='BLANK1')
+            layout.separator()
+        col = layout.column(align=True)
+        col.operator("cpc.add_control", text="发射体（圆盘）",
+                     icon='MESH_CIRCLE').kind = 'EMITTER'
+        col.operator("cpc.add_control", text="显示区域（体积）",
+                     icon='MESH_CUBE').kind = 'REGION'
+        col.operator("cpc.add_control", text="发射方向（箭头）",
+                     icon='EMPTY_ARROWS').kind = 'DIRECTION'
+        col.operator("cpc.add_control", text="参数控制器",
+                     icon='EMPTY_DATA').kind = 'CTRL'
+
+        box = layout.box()
+        box.label(text="节点组引用的对象", icon='LINKED')
+        for target, label in (("EMITTER", "发射体"), ("REGION", "显示区域"),
+                              ("DIRECTION", "方向")):
+            ob = current_binding(target)
+            row = box.row(align=True)
+            row.label(text="%s：%s" % (label, ob.name if ob else "未接入"),
+                      icon='OBJECT_DATA' if ob else 'ERROR')
+            if ob:
+                _select_button(row, ob.name)
+
+        box.separator()
+        box.label(text="系统对象", icon='OUTLINER_OB_EMPTY')
+        for nm, label in ((CTRL_NAME, "参数控制器"), (CARRIER_NAME, "粒子载体")):
+            ob2 = bpy.data.objects.get(nm)
+            row = box.row(align=True)
+            row.label(text="%s：%s" % (label, nm if ob2 else "缺失"),
+                      icon='OBJECT_DATA' if ob2 else 'ERROR')
+            if ob2:
+                _select_button(row, nm)
+
+        act = context.active_object
+        if act:
+            box = layout.box()
+            box.label(text="把「%s」接到：" % act.name, icon='FORWARD')
+            r = box.row(align=True)
+            r.operator("cpc.bind", text="发射体").target = 'EMITTER'
+            r.operator("cpc.bind", text="显示区域").target = 'REGION'
+            r.operator("cpc.bind", text="方向").target = 'DIRECTION'
+
+
+# ---------------- 面板：各对象页面 ----------------
+def _summary(layout, c):
+    box = layout.box()
+    box.label(text="密度 %.0f · 初速 %.2f · 阻尼 %.0f · 寿命 %.0f"
+               % (float(c.get("形状_密度", 0.0)), float(c.get("运动_初速度", 0.0)),
+                  float(c.get(DAMP_KEY, 0.0)), float(c.get("形状_生命周期", 0.0))),
+               icon='INFO')
+
+
+def _damp_row(layout, c):
+    row = layout.row(align=True)
+    cur = float(c.get(DAMP_KEY, 0.0))
+    for val, lab in DAMP_PRESETS:
+        sub = row.row(align=True)
+        sub.operator("cpc.set_damp", text=lab,
+                     depress=abs(cur - val) < 1e-6).value = val
+
+
+def _preset_box(layout, c):
+    box = layout.box()
+    box.label(text="参数预设", icon='PRESET')
+    for slot in PRESET_SLOTS:
+        row = box.row(align=True)
+        row.operator("cpc.preset_save", text="存 %s" % slot).slot = slot
+        row.operator("cpc.preset_load", text="读 %s" % slot).slot = slot
+        if ("预设_%s" % slot) not in c.keys():
+            row.label(text="空")
+
+
+def _layout_row(layout, c):
+    """布局：两个互斥按钮，当前项按下"""
+    row = layout.row(align=True)
+    row.label(text="布局")
+    two = float(c.get("面板_双列", 1.0)) >= 0.5
+    row.operator("cpc.set_layout", text="单列",
+                 depress=not two).two_col = False
+    row.operator("cpc.set_layout", text="双列",
+                 depress=two).two_col = True
+
+
+def _page_ctrl(layout, ob, c):
+    layout.label(text="参数控制器：%s" % ob.name, icon='EMPTY_DATA')
+    _summary(layout, c)
+
+    _layout_row(layout, c)
+    if float(c.get("面板_双列", 1.0)) >= 0.5:
+        _draw_params_two_col(layout, c, GROUPS)
+    else:
+        for title, items in GROUPS:
+            box = layout.box()
+            box.label(text=title)
+            _draw_params(box.column(align=True), c, items)
+
+    box = layout.box()
+    box.label(text="阻尼快捷", icon='SMOOTHCURVE')
+    _damp_row(box, c)
+    k = damp_k()
+    if k > 0:
+        box.label(text="约 %d 帧减速到 5%%（k=%.4f）" % (int(damp_frames()), k))
+        box.label(text="最终范围 ≈ 初速度 ÷ 阻尼，与时长无关", icon='BLANK1')
+    else:
+        box.label(text="匀速漂移；加阻尼要同步提高初速度", icon='INFO')
+    box.operator("cpc.apply_damp", icon='CHECKMARK',
+                 text="应用阻尼并清缓存")
+
+    _preset_box(layout, c)
+
+
+def _page_emitter(layout, ob, c):
+    layout.label(text="发射体：%s" % ob.name, icon='MESH_CIRCLE')
+    box = layout.box()
+    box.label(text="形状")
+    box.prop(ob, "scale", text="缩放")
+    box.prop(ob, "location", text="位置")
+    box = layout.box()
+    box.label(text="发射")
+    row = box.row(align=True)
+    row.label(text="模式")
+    row.menu("CPC_MT_emit_mode", text=emit_label())
+    if emit_mode() == "CUSTOM":
+        box.label(text="当前是手动组合，选一个模式可归位", icon='INFO')
+    _draw_params(box.column(align=True), c,
+                 [("形状_密度", "密度"), ("时间_起始帧", "起始帧"),
+                  ("时间_结束帧", "结束帧")])
+
+
+def _page_region(layout, ob, c):
+    layout.label(text="显示区域：%s" % ob.name, icon='MESH_CUBE')
+    box = layout.box()
+    box.label(text="范围")
+    box.prop(ob, "scale", text="缩放")
+    box.prop(ob, "location", text="位置")
+    box = layout.box()
+    box.label(text="边界")
+    _draw_params(box.column(align=True), c, [("边界_杀死强度", "杀死强度")])
+    layout.label(text="区域外的粒子会按强度缩小至消失", icon='INFO')
+
+
+def _page_direction(layout, ob, c):
+    layout.label(text="发射方向：%s" % ob.name, icon='EMPTY_ARROWS')
+    box = layout.box()
+    box.prop(ob, "rotation_euler", text="旋转")
+    box.prop(ob, "location", text="位置")
+    box = layout.box()
+    box.label(text="运动")
+    _draw_params(box.column(align=True), c,
+                 [("运动_初速度", "初速度"), ("运动_随机初速度", "随机初速度")])
+
+
+def _page_carrier(layout, ob, c):
+    layout.label(text="粒子载体：%s" % ob.name, icon='POINTCLOUD_DATA')
+    est = estimate_bake_gb()
+    baked, stale = is_baked(), needs_bake()
+    busy = _busy["flag"]
+
+    box = layout.box()
+    box.label(text="烘焙", icon='FILE_CACHE')
+    row = box.row(align=True)
+    row.prop(c, '["烘焙_起始帧"]', text="起")
+    row.prop(c, '["烘焙_结束帧"]', text="止")
+    _s, e0 = bake_range()
+    if e0 < bpy.context.scene.frame_end:
+        box.label(text="%d 帧之后不再续算，会冻结在末帧" % e0, icon='ERROR')
+
+    # 主操作行：烘焙按钮 + 旁边实时预估 + 清除
+    row = layout.row(align=True)
+    if busy:
+        txt, ico = "烘焙中…", 'SORTTIME'
+    elif baked and not stale:
+        txt, ico = "重新烘焙", 'FILE_REFRESH'
+    else:
+        txt, ico = "烘焙", 'REC'
+    split = row.split(factor=0.56, align=True)
+    split.operator("cpc.bake", text=txt, icon=ico,
+                   depress=baked and not stale)
+    side = split.row(align=True)
+    side.label(text="≈ %.2f GB" % est, icon='DISK_DRIVE')
+    row.operator("cpc.clear_cache", text="", icon='TRASH')
+
+    prog, cur, total, state = get_progress()
+    pbox = layout.box()
+    pbox.label(text="进度：%s" % state,
+               icon='SORTTIME' if busy else 'TIME')
+    if total > 1:
+        try:
+            pbox.progress(factor=prog, text="%d / %d" % (cur, total), type='BAR')
+        except Exception:
+            pbox.label(text="%d / %d（%.0f%%）" % (cur, total, prog * 100))
+    else:
+        pbox.label(text="%d / %d" % (cur, total) if total else "—")
+
+    st = layout.box()
+    if baked and not stale:
+        st.label(text="已烘焙", icon='CHECKMARK')
+    elif baked:
+        st.label(text="参数已改，缓存过期", icon='ERROR')
+    else:
+        st.label(text="未烘焙（跳帧不会补算）", icon='INFO')
+    st.label(text=".blend 约 %.2f GB（缓存会打包进文件）" % (est * 0.386),
+             icon='FILE_BLEND')
+    st.label(text="烘焙 = 一次算完 0→止帧，中途不省", icon='BLANK1')
+
+
+class CPC_PT_params(bpy.types.Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "粒子"
+    bl_parent_id = "CPC_PT_main"
+    bl_label = "② 当前对象参数"
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.active_object
+        if ob is None:
+            layout.label(text="未选中对象", icon='RESTRICT_SELECT_OFF')
+            return
+        name = ob.name
+        c = ctrl()
+        known = (CTRL_NAME, EMITTER, REGION, DIRECTION, CARRIER_NAME)
+        if name in known and c is None:
+            layout.label(text="找不到 %s" % CTRL_NAME, icon='ERROR')
+            return
+        if name == CTRL_NAME:
+            _page_ctrl(layout, ob, c)
+        elif name == EMITTER:
+            _page_emitter(layout, ob, c)
+        elif name == REGION:
+            _page_region(layout, ob, c)
+        elif name == DIRECTION:
+            _page_direction(layout, ob, c)
+        elif name == CARRIER_NAME:
+            _page_carrier(layout, ob, c)
+        else:
+            layout.label(text="「%s」不是控制部件" % name, icon='QUESTION')
+            layout.label(text="请选中 CTRL_ 开头的控制物件")
+
+
+_CLASSES = (CPC_OT_apply_damp,
+           CPC_OT_set_layout,
+           CPC_OT_set_damp, CPC_OT_set_emit_mode,
+           CPC_MT_emit_mode,
+           CPC_OT_preset_save,
+           CPC_OT_preset_load,
+           CPC_OT_build_system,
+           CPC_OT_add,
+           CPC_OT_bind, CPC_OT_select,
+           CPC_OT_bake, CPC_OT_clear,
+           CPC_PT_main, CPC_PT_add, CPC_PT_params)
+
+
+def register():
+    # 幂等：addon 与 .blend 文本块可能同时存在，后到的直接让路，避免重复注册
+    if hasattr(bpy.types, "CPC_PT_main"):
+        log("面板已由其他来源注册，跳过本次注册")
+        return
+    for cls in _CLASSES:
+        try:
+            bpy.utils.register_class(cls)
+        except ValueError:
+            pass
+    try:
+        ensure_damping_param()
+    except Exception as ex:
+        log("阻尼参数初始化失败:", ex)
+    try:
+        for p in check_sockets():
+            log("!! socket 校验:", p)
+    except Exception as ex:
+        log("socket 校验跳过:", ex)
+
+
+def unregister():
+    for cls in reversed(_CLASSES):
+        try:
+            bpy.utils.unregister_class(cls)
+        except RuntimeError:
+            pass
+
+
+if __name__ == "__main__":
+    register()

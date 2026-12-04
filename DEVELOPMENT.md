@@ -98,6 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.0.0 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -129,6 +130,18 @@ blender-addons/
 
 - **SketchUp Importer**：导入 `.skp`。官方插件在 Blender 5.x 上的兼容问题已修复，
   包内含 cp37~cp314 多版 `.pyd`。**非自研**，是第三方插件的兼容修改版。
+
+- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（11 项分 6 组，
+  单/双列）、阻尼四档（面板 0–100 映射节点 0–0.005）、参数预设三槽、发射模式菜单、
+  缓存烘焙（体积预估内联 + 超 0.5 GB 二次确认），空文件可一键初始化整套系统。
+  **实现要点**：主体是 145 个几何节点，单文件带不了资产包，所以把节点树翻译成 1241 行
+  Python（`tools/export_nodes.py` 生成，位于 `# ==== BEGIN/END GENERATED` 之间），
+  初始化时用 `nodes.new()` 重建，与原节点树求值完全等价。
+  三个必须记住的坑：① 组节点要先赋 `node_tree` 再设 inputs；② 模拟区必须
+  `pair_with_output()`；③ **枚举属性不能按 RNA 默认值过滤**（`Switch.input_type`
+  的 RNA 默认是 `GEOMETRY`、实际 new 出来是 `FLOAT`，跳过会静默退化 ——
+  结构全对但求值恒 0）。面板 `draw` 零 IO：`is_baked` 先读内存态，探盘只 `scandir`
+  首条目并按 mtime 缓存（实测 0.053 ms/次）。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；
   菜单路径 文件 → 导入 → Autodesk MAX (.max)。非自研，是 nrgsille 的 io_scene_max v1.9.2 兼容版。

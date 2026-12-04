@@ -10,7 +10,8 @@
 ----
 初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼
 → 发射量缩放 → 速度系数任意值 → 发射模式 → 布局 → 跑帧求值
-→ 边界内收/噪波（结构 + 驱动 + 粒子数）→ 收尾清理
+→ 边界内收/噪波（结构 + 驱动 + 粒子数）→ 力场风力/径向力（结构 + 弧线定量）
+→ 收尾清理
 
 注意
 ----
@@ -72,7 +73,7 @@ def run():
         fails.append("ng")
     ng = m.node_group()
     drv = len(ng.animation_data.drivers) if ng and ng.animation_data else 0
-    if not check("外层 15 条驱动", drv == 15, drv):
+    if not check("外层 19 条驱动", drv == 19, drv):
         fails.append("drivers")
     inner = bpy.data.node_groups.get(m.GROUP_INNER)
     sub = len(inner.animation_data.drivers) if inner and inner.animation_data else 0
@@ -332,6 +333,134 @@ def run():
     c[m.INWARD_KEY] = 0.0
     c[m.NOISE_AMP_KEY] = 0.0
     c[m.NOISE_SCALE_KEY] = 5.0
+    c.update_tag(refresh={'DATA'})
+
+    log("=== 7.6 力场：风力 + 径向力（v2.5.5）===")
+    fkeys = m.FORCE_KEYS
+    if not check("四个力场参数默认 0/0/2/2",
+                 all(k in c.keys() for k in fkeys)
+                 and [c[k] for k in fkeys] == [0.0, 2.0, 0.0, 2.0],
+                 [c.get(k) for k in fkeys]):
+        fails.append("force_props")
+    for k in fkeys:
+        u = c.id_properties_ui(k).as_dict()
+        if not check("UI 元数据 %s" % k,
+                     u.get("precision") == 1 and u.get("max") == m.FORCE_UI[k]["max"],
+                     u.get("max")):
+            fails.append("force_ui")
+    miss = [x for x in m.FORCE_NODES if x not in ng.nodes]
+    if not check("11 个力场节点齐全", not miss, miss):
+        fails.append("force_nodes")
+        return fails
+    fops = {"风向": None, "风力幅度": "MULTIPLY", "风力": "SCALE",
+            "力径向": "SUBTRACT", "力距离": "LENGTH", "径向单位": "NORMALIZE",
+            "径向幅度": "MULTIPLY", "径向力": "SCALE", "力合成": "ADD"}
+    ok_ops = all((ng.nodes[k].operation == v) if v else
+                 (ng.nodes[k].bl_idname == "FunctionNodeRotateVector")
+                 for k, v in fops.items())
+    if not check("力场节点类型 / 运算正确", ok_ops):
+        fails.append("force_ops")
+    grp = ng.nodes[m.GROUP_NODE]
+    acc = next((s for s in grp.inputs if s.name == "加速度矢量（累积）"), None)
+    if not check("力合成接到 加速度矢量（累积）",
+                 acc is not None and len(acc.links) == 1
+                 and acc.links[0].from_node.name == "力合成"):
+        fails.append("force_hook")
+    if not check("风向取发射方向物体的旋转",
+                 ng.nodes["风向"].inputs[1].links
+                 and ng.nodes["风向"].inputs[1].links[0].from_node.name == m.NODE_DIRECTION):
+        fails.append("force_wind_dir")
+    if not check("径向中心取发射方向物体的位置",
+                 ng.nodes["力径向"].inputs[1].links
+                 and ng.nodes["力径向"].inputs[1].links[0].from_node.name == m.NODE_DIRECTION):
+        fails.append("force_center")
+    fby_path = {f.data_path: f.driver.expression for f in ng.animation_data.drivers}
+    fwant = dict((s[1], s[3]) for s in m.FORCE_DRIVER_SPECS)
+    if not check("4 条力场驱动齐全",
+                 all(fby_path.get(p) == e for p, e in fwant.items()),
+                 {p: fby_path.get(p) for p in fwant}):
+        fails.append("force_drivers")
+
+    c[m.WIND_KEY] = 3.5
+    c[m.WIND_RANGE_KEY] = 7.5
+    c[m.RADIAL_KEY] = -2.5
+    c[m.RADIAL_RANGE_KEY] = 4.5
+    c.update_tag(refresh={'DATA'})
+    bpy.context.view_layer.update()
+    for label, node, idx, expect in (
+            ("风力 3.5 -> 幅度 socket 3.5", "风力幅度", 0, 3.5),
+            ("风力范围 7.5 -> FromMax", "风衰减", 2, 7.5),
+            ("径向力 -2.5 -> 幅度 socket -2.5", "径向幅度", 0, -2.5),
+            ("径向范围 4.5 -> FromMax", "径向衰减", 2, 4.5)):
+        got = ng.nodes[node].inputs[idx].default_value
+        if not check(label, abs(got - expect) < 1e-4, got):
+            fails.append("force_driver_value")
+    nf, df = len(ng.nodes), len(ng.animation_data.drivers)
+    m.ensure_force_field()
+    if not check("力场迁移幂等",
+                 len(ng.nodes) == nf and len(ng.animation_data.drivers) == df):
+        fails.append("force_idempotent")
+
+    # 定量：风向 = 发射方向物体旋转的 +Z（默认即世界 +Z），与水平初速度垂直
+    # ⇒ 打开风力后 meanZ 必然偏离线性（二阶差分显著非零），这就是弧线
+    center = bpy.data.objects[m.DIRECTION].location.copy()
+
+    def _fmeasure(wind, radial, frames=(5, 10, 15, 20, 25, 30)):
+        c[m.WIND_KEY] = wind
+        c[m.RADIAL_KEY] = radial
+        c.update_tag(refresh={'DATA'})
+        m.clear_cache()
+        sc.frame_set(0)
+        bpy.context.view_layer.update()
+        rows = []
+        for f in range(1, frames[-1] + 1):
+            sc.frame_set(f)
+            bpy.context.view_layer.update()
+            if f not in frames:
+                continue
+            dg4 = bpy.context.evaluated_depsgraph_get()
+            dg4.update()
+            n = sz = sd = 0.0
+            for i in dg4.object_instances:
+                if i.is_instance and i.parent and i.parent.original == ob:
+                    t = i.matrix_world.translation
+                    sz += t.z
+                    sd += (t - center).length
+                    n += 1
+            rows.append((f, sz / n if n else 0.0, sd / n if n else 0.0))
+        return rows
+
+    def _second(vals):
+        d1 = [vals[i + 1] - vals[i] for i in range(len(vals) - 1)]
+        return [d1[i + 1] - d1[i] for i in range(len(d1) - 1)]
+
+    base = _fmeasure(0.0, 0.0)
+    windy = _fmeasure(3.0, 0.0)
+    z0 = [r[1] for r in base]
+    z1 = [r[1] for r in windy]
+    d2_0 = _second(z0)
+    d2_1 = _second(z1)
+    log("    meanZ 原状=%s" % [round(v, 4) for v in z0])
+    log("    meanZ 风力3=%s" % [round(v, 4) for v in z1])
+    log("    二阶差分 原状=%s 风力3=%s"
+        % ([round(v, 5) for v in d2_0], [round(v, 5) for v in d2_1]))
+    lin0 = sum(abs(x) for x in d2_0)
+    lin1 = sum(abs(x) for x in d2_1)
+    if not check("原状轨迹是直线（二阶差分≈0）", lin0 < 0.01, round(lin0, 5)):
+        fails.append("force_base_line")
+    if not check("风力让轨迹弯成弧线（二阶差分显著）",
+                 lin1 > 0.02 and lin1 > lin0 * 5, "%.5f vs %.5f" % (lin1, lin0)):
+        fails.append("force_arc")
+
+    radial = _fmeasure(0.0, 3.0)
+    d0 = base[-1][2]
+    d2 = radial[-1][2]
+    log("    距中心平均距离 原状=%.4f 径向力3=%.4f" % (d0, d2))
+    if not check("径向力把粒子推离中心", d2 > d0 * 1.02, "%.4f -> %.4f" % (d0, d2)):
+        fails.append("force_radial")
+
+    for k in fkeys:
+        c[k] = m.FORCE_UI[k]["default"]
     c.update_tag(refresh={'DATA'})
 
     log("=== 8. 面板绘制（假 layout 冒烟）===")

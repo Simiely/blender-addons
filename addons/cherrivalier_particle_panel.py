@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 4),
+    "version": (2, 5, 5),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -46,6 +46,24 @@ NODE_EMITTER = "物体信息"
 NODE_REGION = "OI_显示区域"
 NODE_DIRECTION = "物体信息.001"
 
+# ---- 力场（v2.5.5）：让轨迹画出弧线 ----
+# 现有运动是「初速度 + 随机 + 阻尼」的直线积分；`简易粒子系统` 上有个一直空着的
+# 「加速度矢量（累积）」输入，每帧累加进速度 ⇒ 位置呈二次增长，天然出弧线。
+# 这里把两股力合成后喂给它，中心都取 `CTRL_发射方向`（复用现有控制部件）：
+#   风力   = 该物体旋转的本地 +Z 方向 × 风力 × 衰减(距离)     —— 有范围的定向风
+#   径向力 = normalize(粒子位置 - 中心) × 径向力 × 衰减(距离)  —— 正=推离、负=吸引
+# 衰减用 SMOOTHSTEP：距离 0 处满力，到「范围」归零。
+# 注意：力与速度同向时只变速不成弧；要出弧需让风向与初速度错开（转一下那个空），
+# 或直接用径向力 —— 它天然带垂直分量，一定会弯。
+WIND_KEY = "力_风强度"
+WIND_RANGE_KEY = "力_风范围"
+RADIAL_KEY = "力_径向强度"
+RADIAL_RANGE_KEY = "力_径向范围"
+FORCE_KEYS = (WIND_KEY, WIND_RANGE_KEY, RADIAL_KEY, RADIAL_RANGE_KEY)
+FORCE_NODES = ("风向", "风衰减", "风力幅度", "风力",
+               "力径向", "力距离", "径向单位", "径向衰减", "径向幅度", "径向力",
+               "力合成")
+
 GROUPS = [
     ("形状", [("形状_密度", "密度"), ("形状_生命周期", "生命周期"),
               ("形状_随机种子", "随机种子")]),
@@ -55,6 +73,8 @@ GROUPS = [
     ("时间", [("时间_起始帧", "起始帧"), ("时间_结束帧", "结束帧")]),
     ("边界", [("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
               ("边界_噪波强度", "噪波强度"), ("边界_噪波缩放", "噪波缩放")]),
+    ("力场", [(WIND_KEY, "风力"), (WIND_RANGE_KEY, "风力范围"),
+              (RADIAL_KEY, "径向力"), (RADIAL_RANGE_KEY, "径向范围")]),
 ]
 
 # 参数表是唯一来源：面板显示和缓存签名都从这里推导
@@ -157,6 +177,38 @@ BOUNDARY_DRIVER_SPECS = (
     (INWARD_KEY, 'nodes["内收合成"].inputs[1].default_value', "v", "v / 100"),
 )
 
+# 力场四个参数的自定义属性 UI 元数据。强度允许负数（反向），范围必须 > 0。
+FORCE_UI = {
+    WIND_KEY: {
+        "min": -100.0, "max": 100.0, "soft_min": -20.0, "soft_max": 20.0,
+        "step": 0.1, "precision": 1, "default": 0.0,
+        "description": "风力：沿发射方向物体的旋转 +Z 推；正=同向、负=反向。只在「风力范围」内生效",
+    },
+    WIND_RANGE_KEY: {
+        "min": 0.1, "max": 1000.0, "soft_min": 0.1, "soft_max": 20.0,
+        "step": 0.1, "precision": 1, "default": 2.0,
+        "description": "风力范围：以发射方向物体的位置为中心的半径，越远越弱，到此归零",
+    },
+    RADIAL_KEY: {
+        "min": -100.0, "max": 100.0, "soft_min": -20.0, "soft_max": 20.0,
+        "step": 0.1, "precision": 1, "default": 0.0,
+        "description": "径向力：正=推离中心、负=吸引向中心。天然带垂直分量，一定会让轨迹弯成弧",
+    },
+    RADIAL_RANGE_KEY: {
+        "min": 0.1, "max": 1000.0, "soft_min": 0.1, "soft_max": 20.0,
+        "step": 0.1, "precision": 1, "default": 2.0,
+        "description": "径向范围：以发射方向物体的位置为中心的半径，越远越弱，到此归零",
+    },
+}
+
+# 风力幅度 = 风力 × 风衰减，径向幅度 = 径向力 × 径向衰减，所以强度只驱动 MULTIPLY 的 in0
+FORCE_DRIVER_SPECS = (
+    (WIND_KEY, 'nodes["风力幅度"].inputs[0].default_value', "v", "v"),
+    (WIND_RANGE_KEY, 'nodes["风衰减"].inputs[2].default_value', "v", "v"),
+    (RADIAL_KEY, 'nodes["径向幅度"].inputs[0].default_value', "v", "v"),
+    (RADIAL_RANGE_KEY, 'nodes["径向衰减"].inputs[2].default_value', "v", "v"),
+)
+
 DRIVER_SPECS = (
     # 密度乘上时间缩放：慢放时发射量同步减少，否则粒子走得慢却照常出生 → 堆积
     ("形状_密度", 'nodes["简易粒子系统"].inputs[3].default_value', "v", "v * scale"),
@@ -172,7 +224,7 @@ DRIVER_SPECS = (
     ("运动_随机初速度", 'nodes["随机速度幅度"].inputs[3].default_value', "v", "v"),
     ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v"),
     (SCALE_KEY, 'nodes["缩放系数"].outputs[0].default_value', "v", "v", GROUP_INNER),
-) + BOUNDARY_DRIVER_SPECS
+) + BOUNDARY_DRIVER_SPECS + FORCE_DRIVER_SPECS
 
 DEFAULT_PARAMS = {
     "形状_密度": 500.0,
@@ -186,6 +238,10 @@ DEFAULT_PARAMS = {
     INWARD_KEY: 0.0,
     NOISE_AMP_KEY: 0.0,
     NOISE_SCALE_KEY: 5.0,
+    WIND_KEY: 0.0,
+    WIND_RANGE_KEY: 2.0,
+    RADIAL_KEY: 0.0,
+    RADIAL_RANGE_KEY: 2.0,
     "时间_起始帧": 0.0,
     "时间_结束帧": 1000.0,
 }
@@ -603,6 +659,10 @@ def ensure_emit_scale():
         ensure_boundary_noise()
     except Exception as ex:
         log("边界内收/噪波迁移失败:", ex)
+    try:
+        ensure_force_field()
+    except Exception as ex:
+        log("力场迁移失败:", ex)
     ng = node_group()
     c = ctrl()
     if not ng or not c or not ng.animation_data:
@@ -741,6 +801,152 @@ def ensure_boundary_noise():
     except Exception:
         pass
     log("边界内收/噪波链路已迁移（默认 0/0/5，画面不变）")
+    return True
+
+
+def ensure_force_field():
+    """旧工程迁移：补「风力 + 径向力」力场的 11 个节点、16 条连线、4 个属性和驱动。
+
+    幂等：节点 / 驱动 / 主连线齐全就直接返回。默认 0/0/2/2 时两股力都是 0，
+    附加加速度恒为 0，迁移后画面与迁移前完全一致。
+    节点规格与「生成区」（tools/export_nodes.py 产出）逐项对应，别只改一边。
+    """
+    c, ng = ctrl(), node_group()
+    if not c or not ng:
+        return False
+    pos = ng.nodes.get("粒子位置")
+    oi = ng.nodes.get(NODE_DIRECTION)      # CTRL_发射方向：out1=Location out2=Rotation
+    grp = ng.nodes.get(GROUP_NODE)
+    if not all((pos, oi, grp)):
+        return False
+    acc_idx = next((i for i, s in enumerate(grp.inputs)
+                    if s.name == "加速度矢量（累积）"), -1)
+    if acc_idx < 0:
+        return False  # 不是本插件建的树，别乱动
+    # 坑：node.inputs[i] 每次返回新的 socket 包装对象，不能用 `is` 比较，只能按名字/下标
+    acc = grp.inputs[acc_idx]
+
+    # ① 属性 + UI 元数据：只补缺失，不覆盖用户已经调过的值
+    for key, ui in FORCE_UI.items():
+        if key not in c.keys():
+            c[key] = float(ui["default"])
+        try:
+            d = c.id_properties_ui(key).as_dict()
+            if (d.get("max") == ui["max"] and d.get("precision") == ui["precision"]
+                    and abs(float(d.get("default", -1.0)) - ui["default"]) < 1e-6):
+                continue
+            c.id_properties_ui(key).update(**ui)
+        except Exception as ex:
+            log("力场参数 UI 设置失败:", key, ex)
+
+    # ② 快速路径
+    ad = ng.animation_data
+    paths = {fc.data_path for fc in ad.drivers} if ad else set()
+    main_ok = (len(acc.links) == 1 and acc.links[0].from_node.name == "力合成")
+    if (all(n in ng.nodes for n in FORCE_NODES) and main_ok
+            and all(s[1] in paths for s in FORCE_DRIVER_SPECS)):
+        return True
+
+    # ③ 建节点（缺哪个补哪个）
+    def vec(name, op, loc):
+        n = ng.nodes.get(name)
+        if n is None:
+            n = ng.nodes.new("ShaderNodeVectorMath")
+            n.name = name
+        n.location = loc
+        n.warning_propagation = 'ALL'
+        n.operation = op
+        return n
+
+    def mat(name, op, loc):
+        n = ng.nodes.get(name)
+        if n is None:
+            n = ng.nodes.new("ShaderNodeMath")
+            n.name = name
+        n.location = loc
+        n.warning_propagation = 'ALL'
+        n.operation = op
+        return n
+
+    def fad(name, loc, rng_key):
+        n = ng.nodes.get(name)
+        if n is None:
+            n = ng.nodes.new("ShaderNodeMapRange")
+            n.name = name
+        n.location = loc
+        n.warning_propagation = 'ALL'
+        n.interpolation_type = 'SMOOTHSTEP'
+        n.data_type = 'FLOAT'
+        n.inputs[1].default_value = 0.0
+        if not n.inputs[2].is_linked:
+            n.inputs[2].default_value = FORCE_UI[rng_key]["default"]
+        n.inputs[3].default_value = 1.0
+        n.inputs[4].default_value = 0.0
+        return n
+
+    wind_dir = ng.nodes.get("风向")
+    if wind_dir is None:
+        wind_dir = ng.nodes.new("FunctionNodeRotateVector")
+        wind_dir.name = "风向"
+    wind_dir.location = (650.0, -1900.0)
+    wind_dir.warning_propagation = 'ALL'
+    if not wind_dir.inputs[0].is_linked:
+        wind_dir.inputs[0].default_value = [0.0, 0.0, 1.0]
+
+    wind_fade = fad("风衰减", (1100.0, -1900.0), WIND_RANGE_KEY)
+    wind_amp = mat("风力幅度", 'MULTIPLY', (1320.0, -1900.0))
+    wind = vec("风力", 'SCALE', (1540.0, -1900.0))
+    offset = vec("力径向", 'SUBTRACT', (650.0, -2150.0))
+    dist = vec("力距离", 'LENGTH', (880.0, -2150.0))
+    unit = vec("径向单位", 'NORMALIZE', (1100.0, -2150.0))
+    rad_fade = fad("径向衰减", (1320.0, -2150.0), RADIAL_RANGE_KEY)
+    rad_amp = mat("径向幅度", 'MULTIPLY', (1540.0, -2150.0))
+    rad = vec("径向力", 'SCALE', (1760.0, -2150.0))
+    total = vec("力合成", 'ADD', (1980.0, -2000.0))
+
+    # ④ 连线：距离 → 两路衰减；方向 → 两路力；合成后喂「加速度矢量（累积）」
+    _bnd_link(ng, oi, 2, wind_dir, 1)
+    _bnd_link(ng, pos, 0, offset, 0)
+    _bnd_link(ng, oi, 1, offset, 1)
+    _bnd_link(ng, offset, 0, dist, 0)
+    _bnd_link(ng, dist, 1, wind_fade, 0)
+    _bnd_link(ng, dist, 1, rad_fade, 0)
+    _bnd_link(ng, offset, 0, unit, 0)
+    _bnd_link(ng, wind_fade, 0, wind_amp, 1)
+    _bnd_link(ng, wind_dir, 0, wind, 0)
+    _bnd_link(ng, wind_amp, 0, wind, 3)
+    _bnd_link(ng, rad_fade, 0, rad_amp, 1)
+    _bnd_link(ng, unit, 0, rad, 0)
+    _bnd_link(ng, rad_amp, 0, rad, 3)
+    _bnd_link(ng, wind, 0, total, 0)
+    _bnd_link(ng, rad, 0, total, 1)
+    _bnd_link(ng, total, 0, grp, acc_idx)
+
+    # ⑤ 补驱动（已存在的跳过，避免覆盖用户改过的表达式）
+    for prop, path, var, expr in FORCE_DRIVER_SPECS:
+        if path in paths:
+            continue
+        try:
+            fc = ng.driver_add(path)
+            d = fc.driver
+            d.type = 'SCRIPTED'
+            while len(d.variables):
+                d.variables.remove(d.variables[0])
+            v = d.variables.new()
+            v.name = var
+            v.type = 'SINGLE_PROP'
+            v.targets[0].id = c
+            v.targets[0].data_path = '["%s"]' % prop
+            d.expression = expr
+            paths.add(path)
+        except Exception as ex:
+            log("力场驱动创建失败:", path, ex)
+    try:
+        c.update_tag(refresh={'DATA'})
+        ng.update_tag()
+    except Exception:
+        pass
+    log("力场（风力 + 径向力）链路已迁移（默认 0/0/2/2，画面不变）")
     return True
 
 
@@ -1889,7 +2095,7 @@ def build_nodes():
     ng.links.new(ng.nodes['Instance on Points'].outputs[0], ng.nodes['Switch.002'].inputs[1])
     ng.links.new(ng.nodes['Switch.002'].outputs[0], ng.nodes['Group Output'].inputs[0])
     ng.links.new(ng.nodes['Group Input'].outputs[6], ng.nodes['Switch.002'].inputs[0])
-    # ---- NG_CoreFX（35 节点）----
+    # ---- NG_CoreFX（46 节点）----
     ng = bpy.data.node_groups.new('NG_CoreFX', 'GeometryNodeTree')
     out['NG_CoreFX'] = ng
     s = ng.interface.new_socket('几何数据', in_out='OUTPUT', socket_type='NodeSocketGeometry')
@@ -1918,7 +2124,6 @@ def build_nodes():
     n.inputs[7].default_value = 1000.0
     n.inputs[8].default_value = 0.10000000149011612
     n.inputs[10].default_value = [0.0, 0.0, 0.0]
-    n.inputs[11].default_value = [0.0, 0.0, 0.0]
     n.inputs[13].default_value = [0.0, 0.0, 0.0]
     n.inputs[14].default_value = 1.0
     n.inputs[15].default_value = 1.0
@@ -2174,6 +2379,103 @@ def build_nodes():
     n.warning_propagation = 'ALL'
     n.operation = 'ADD'
     n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('FunctionNodeRotateVector')
+    n.name = '风向'
+    n.location = (650.0, -1900.0)
+    n.warning_propagation = 'ALL'
+    n.inputs[0].default_value = [0.0, 0.0, 1.0]
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = '风衰减'
+    n.location = (1100.0, -1900.0)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'SMOOTHSTEP'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 2.0
+    n.inputs[3].default_value = 1.0
+    n.inputs[4].default_value = 0.0
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '风力幅度'
+    n.location = (1320.0, -1900.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[0].default_value = 0.5
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '风力'
+    n.location = (1540.0, -1900.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SCALE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '力径向'
+    n.location = (650.0, -2150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SUBTRACT'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '力距离'
+    n.location = (880.0, -2150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'LENGTH'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '径向单位'
+    n.location = (1100.0, -2150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'NORMALIZE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeMapRange')
+    n.name = '径向衰减'
+    n.location = (1320.0, -2150.0)
+    n.warning_propagation = 'ALL'
+    n.interpolation_type = 'SMOOTHSTEP'
+    n.data_type = 'FLOAT'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 2.0
+    n.inputs[3].default_value = 1.0
+    n.inputs[4].default_value = 0.0
+    n.inputs[5].default_value = 4.0
+    n.inputs[6].default_value = [0.0, 0.0, 0.0]
+    n.inputs[7].default_value = [0.0, 0.0, 0.0]
+    n.inputs[8].default_value = [1.0, 1.0, 1.0]
+    n.inputs[9].default_value = [0.0, 0.0, 0.0]
+    n.inputs[10].default_value = [1.0, 1.0, 1.0]
+    n.inputs[11].default_value = [4.0, 4.0, 4.0]
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '径向幅度'
+    n.location = (1540.0, -2150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[0].default_value = 0.5
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '径向力'
+    n.location = (1760.0, -2150.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SCALE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '力合成'
+    n.location = (1980.0, -2000.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n.inputs[3].default_value = 1.0
     ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['矢量运算'].inputs[0])
     ng.links.new(ng.nodes['合并 XYZ'].outputs[0], ng.nodes['矢量运算'].inputs[1])
     ng.links.new(ng.nodes['矢量运算'].outputs[0], ng.nodes['矢量运算.001'].inputs[0])
@@ -2213,6 +2515,22 @@ def build_nodes():
     ng.links.new(ng.nodes['外部距离'].outputs[0], ng.nodes['边界距离'].inputs[0])
     ng.links.new(ng.nodes['内收距离'].outputs[0], ng.nodes['边界距离'].inputs[1])
     ng.links.new(ng.nodes['边界距离'].outputs[0], ng.nodes['区域淡出'].inputs[0])
+    ng.links.new(ng.nodes['物体信息.001'].outputs[2], ng.nodes['风向'].inputs[1])
+    ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['力径向'].inputs[0])
+    ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['力径向'].inputs[1])
+    ng.links.new(ng.nodes['力径向'].outputs[0], ng.nodes['力距离'].inputs[0])
+    ng.links.new(ng.nodes['力距离'].outputs[1], ng.nodes['风衰减'].inputs[0])
+    ng.links.new(ng.nodes['力距离'].outputs[1], ng.nodes['径向衰减'].inputs[0])
+    ng.links.new(ng.nodes['力径向'].outputs[0], ng.nodes['径向单位'].inputs[0])
+    ng.links.new(ng.nodes['风衰减'].outputs[0], ng.nodes['风力幅度'].inputs[1])
+    ng.links.new(ng.nodes['风向'].outputs[0], ng.nodes['风力'].inputs[0])
+    ng.links.new(ng.nodes['风力幅度'].outputs[0], ng.nodes['风力'].inputs[3])
+    ng.links.new(ng.nodes['径向衰减'].outputs[0], ng.nodes['径向幅度'].inputs[1])
+    ng.links.new(ng.nodes['径向单位'].outputs[0], ng.nodes['径向力'].inputs[0])
+    ng.links.new(ng.nodes['径向幅度'].outputs[0], ng.nodes['径向力'].inputs[3])
+    ng.links.new(ng.nodes['风力'].outputs[0], ng.nodes['力合成'].inputs[0])
+    ng.links.new(ng.nodes['径向力'].outputs[0], ng.nodes['力合成'].inputs[1])
+    ng.links.new(ng.nodes['力合成'].outputs[0], ng.nodes['简易粒子系统'].inputs[11])
     return out
 
 # ==== END GENERATED ====
@@ -2385,6 +2703,7 @@ def build_system():
     try:
         ensure_scale_ui()
         ensure_boundary_noise()  # 新工程也要给三个边界参数写 UI 元数据
+        ensure_force_field()     # 同理，四个力场参数
     except Exception as ex:
         log("速度系数 UI 初始化失败:", ex)
     try:
@@ -2937,6 +3256,13 @@ def _page_direction(layout, ob, c):
     box.label(text="运动")
     _draw_params(box.column(align=True), c,
                  [("运动_初速度", "初速度"), ("运动_随机初速度", "随机初速度")])
+    box = layout.box()
+    box.label(text="力场（让轨迹弯成弧线）")
+    _draw_params(box.column(align=True), c, GROUPS[-1][1])
+    box.label(text="中心 = 本物体位置；风向 = 本物体旋转的 +Z", icon='INFO')
+    box.label(text="风力与初速度同向时只变速不成弧，转一下「旋转」即可", icon='BLANK1')
+    box.label(text="径向力：正=推离、负=吸引，天然会弯。范围内越远越弱", icon='BLANK1')
+    box.label(text="默认 0/0 = 不施力，与原版一致；改完要清缓存", icon='INFO')
 
 
 def _page_carrier(layout, ob, c):

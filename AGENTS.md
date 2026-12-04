@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.5（commit `3ea9797`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.6（commit `585e002`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -102,6 +102,15 @@
   注销旧类 / 旧定时器 / 旧 `load_post`，reload 后再 `register()`，
   否则 `bpy.types` 里残留旧面板类，且 `unregister()` 里比对的是新函数对象、摘不掉旧 handler。
   热改 `SCALE_UI` 之类的常量会被 0.5 秒定时器按模块常量刷回，必须同时改模块。
+- ★ **迁移里的「快速路径」会吞掉新增的附属物**：幂等迁移通常写成
+  「结构齐全就直接 return」。以后再往那次迁移里加**新的附属产物**（对象、驱动、UI 元数据）
+  时，附属物的创建/补挂**必须放在快速路径 return 之前**，否则存量工程永远走快速路径、
+  附属物永远补不上。v2.5.6 的影响范围球就踩了这个（球的创建挪到 `ensure_force_field()`
+  的快速路径之前才生效）。
+- ★ **视口显示类的属性可以直接挂 driver**：`Object.empty_display_size` 是普通 float RNA 属性，
+  `ob.driver_add("empty_display_size")` 可用且**实时跟随**。用
+  `empty_display_type='SPHERE'` 的 Empty 当"范围指示器"很合适 —— 空物体不进渲染、
+  不参与模拟，挂在父级下还能自动跟随位置。
 - ★ **`node.inputs[i]` 每次返回新的 socket 包装对象，不能用 `is` / `==` 比较两个 socket**。
   `[i for i, s in enumerate(node.inputs) if s is target]` 永远是空列表 → `IndexError`。
   找 socket 只能**按名字或按下标**，拿到下标后再取 `node.inputs[idx]` 用。

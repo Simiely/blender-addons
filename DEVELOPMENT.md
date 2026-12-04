@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.5 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.6 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -170,6 +170,10 @@ blender-addons/
   各自带「强度 + 影响范围」（SMOOTHSTEP 距离衰减）。
   注意**力与速度同向时只变速不成弧**：风向取旋转、初速度取位置，是两套独立的量。
   实测 f30：原状 meanZ 二阶差分 0.00093（直线），开风力后 0.05720（61 倍）。
+  v2.5.6 起**影响范围可视化**：`CTRL_风力范围` / `CTRL_径向范围` 两个球形 Empty，
+  `empty_display_size` 挂 driver 跟随范围参数、父级挂在 `CTRL_发射方向` 下自动跟随中心。
+  空物体不进渲染、不参与模拟，纯视口提示。注意**附属物的创建要放在幂等迁移的快速路径之前**，
+  否则存量工程永远补不上。
   实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；

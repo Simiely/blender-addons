@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 3, 0),
+    "version": (2, 4, 0),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
@@ -91,6 +91,20 @@ VOL_SOCKET = "在体积中散布"
 BALL_OBJ = "GEO_粒子小球"
 
 # 参数 → 驱动的绑定规格：(属性名, 节点路径, 变量名, 表达式)
+# 整体放慢：直接缩放"每帧位置增量"，轨迹形状不变、只是变慢，任意倍率。
+# 实现是往位置更新链里插一个 SCALE 节点（V × 系数 → Set Position.Offset），
+# 系数由本参数经 driver 驱动。不改 fps、不改帧数、不动任何接口。
+TIME_STEPS = (
+    (1.00, "100%"),
+    (0.50, "50%"),
+    (0.25, "25%"),
+    (0.10, "10%"),
+    (0.02, "2%"),
+)
+SCALE_KEY = "运动_时间缩放"
+SCALE_NODE = "缩放系数"
+GROUP_INNER = "简易粒子系统"  # 系数节点在子组里，驱动要挂在子组上
+
 DRIVER_SPECS = (
     ("形状_密度", 'nodes["简易粒子系统"].inputs[3].default_value', "v", "v"),
     ("形状_生命周期", 'nodes["简易粒子系统"].inputs[7].default_value', "v", "v"),
@@ -104,6 +118,7 @@ DRIVER_SPECS = (
     ("形状_随机种子", 'nodes["速度随机"].inputs[3].default_value', "v", "v + 73"),
     ("运动_随机初速度", 'nodes["随机速度幅度"].inputs[3].default_value', "v", "v"),
     ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v"),
+    (SCALE_KEY, 'nodes["缩放系数"].outputs[0].default_value', "v", "v", GROUP_INNER),
 )
 
 DEFAULT_PARAMS = {
@@ -118,22 +133,11 @@ DEFAULT_PARAMS = {
     "时间_起始帧": 0.0,
     "时间_结束帧": 1000.0,
 }
-# 整体放慢：scale 是"每帧推进量的比例"，fps 与帧数同步按 1/scale 放大。
-# 括号里的倍数是从实测拟合出来的（位移 = 1.18 + 31.8/fps），不是理论值 ——
-# 模拟里有一部分位移不随步长缩放，所以慢放有 1.9x 的硬上限。
-SLOW_STEPS = (
-    (1.00, "原速", "30 fps"),
-    (0.50, "慢 1.3x", "60 fps"),
-    (0.25, "慢 1.6x", "120 fps"),
-    (0.125, "慢 1.7x", "240 fps"),
-)
-SCALE_KEY = "时间_放慢"
-BASE_FPS_KEY = "时间_基准fps"
-BASE_END_KEY = "时间_基准帧数"
 
 DEFAULT_EXTRA = {
     "烘焙_起始帧": 0.0, "烘焙_结束帧": 1080.0,
     "面板_双列": 1.0, "运动_空气阻力": 0.0,
+    SCALE_KEY: 1.0,
 }
 
 _busy = {"flag": False}
@@ -508,43 +512,23 @@ def time_scale():
     return v if v > 0 else 1.0
 
 
-def _base(name, fallback):
-    c = ctrl()
-    if c is not None:
-        try:
-            v = int(c.get(name, 0))
-            if v > 0:
-                return v
-        except (TypeError, ValueError):
-            pass
-    return int(fallback)
-
-
 def set_time_scale(scale):
-    """按比例整体放慢：fps 与帧数同步放大，物理时长不变"""
+    """只改系数，不碰 fps / 帧数 / 任何接口"""
     c = ctrl()
-    sc = bpy.context.scene
     if c is None:
         return False, "找不到 %s" % CTRL_NAME
-    fps0 = _base(BASE_FPS_KEY, sc.render.fps)
-    end0 = _base(BASE_END_KEY, sc.frame_end)
-    c[BASE_FPS_KEY] = float(fps0)
-    c[BASE_END_KEY] = float(end0)
     c[SCALE_KEY] = float(scale)
-    sc.render.fps = max(1, int(round(fps0 / scale)))
-    sc.frame_end = max(2, int(round(end0 / scale)))
-    c["烘焙_结束帧"] = float(sc.frame_end)
-    clear_cache()
-    return True, "已设 %s：%d fps / %d 帧（缓存已清，重新播放即生效）" % (
-        _slow_label(), sc.render.fps, sc.frame_end)
+    c.update_tag()
+    invalidate_bake_state()
+    return True, "整体放慢 → %s（轨迹不变，只是变慢；需清缓存重算）" % _slow_label()
 
 
 def _slow_label():
     cur = time_scale()
-    for sc_, txt, _d in SLOW_STEPS:
-        if abs(cur - sc_) < 1e-6:
-            return txt
-    return "%d%%" % round(cur * 100)
+    pct = cur * 100
+    if pct >= 1:
+        return "%d%% 速度" % round(pct)
+    return "%.1f%% 速度（慢 %.1f 倍）" % (pct, 1.0 / cur)
 
 
 # ---- 阻尼自动应用 ----
@@ -757,7 +741,7 @@ def build_nodes():
     ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['Math.008'].inputs[1])
     ng.links.new(ng.nodes['Math.008'].outputs[0], ng.nodes['Map Range'].inputs[0])
     ng.links.new(ng.nodes['Named Attribute.009'].outputs[0], ng.nodes['Map Range'].inputs[4])
-    # ---- 简易粒子系统（98 节点）----
+    # ---- 简易粒子系统（100 节点）----
     ng = bpy.data.node_groups.new('简易粒子系统', 'GeometryNodeTree')
     out['简易粒子系统'] = ng
     s = ng.interface.new_socket('点', in_out='OUTPUT', socket_type='NodeSocketGeometry')
@@ -1414,6 +1398,17 @@ def build_nodes():
     n.axis = 'Z'
     n.pivot_axis = 'AUTO'
     n.inputs[1].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeVectorMath')
+    n.name = '时间缩放'
+    n.location = (325.3, -200.9)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SCALE'
+    n.inputs[1].default_value = [0.0, 0.0, 0.0]
+    n.inputs[2].default_value = [0.0, 0.0, 0.0]
+    n = ng.nodes.new('ShaderNodeValue')
+    n.name = '缩放系数'
+    n.location = (300.0, -700.0)
+    n.warning_propagation = 'ALL'
     ng.nodes['Simulation Input'].pair_with_output(ng.nodes['Simulation Output'])
     ng.links.new(ng.nodes['Distribute Points on Faces.001'].outputs[0], ng.nodes['Join Geometry'].inputs[0])
     ng.links.new(ng.nodes['Join Geometry'].outputs[0], ng.nodes['Switch'].inputs[2])
@@ -1510,7 +1505,6 @@ def build_nodes():
     ng.links.new(ng.nodes['Group Input'].outputs[17], ng.nodes['Store Named Attribute.005'].inputs[3])
     ng.links.new(ng.nodes['Store Named Attribute.006'].outputs[0], ng.nodes['Store Named Attribute.002'].inputs[0])
     ng.links.new(ng.nodes['Vector Math.011'].outputs[0], ng.nodes['Store Named Attribute.002'].inputs[3])
-    ng.links.new(ng.nodes['Named Attribute.006'].outputs[0], ng.nodes['Set Position'].inputs[3])
     ng.links.new(ng.nodes['Simulation Input'].outputs[0], ng.nodes['Vector Math.003'].inputs[1])
     ng.links.new(ng.nodes['Named Attribute'].outputs[0], ng.nodes['Compare.001'].inputs[0])
     ng.links.new(ng.nodes['Compare.001'].outputs[0], ng.nodes['Store Named Attribute.003'].inputs[1])
@@ -1560,6 +1554,9 @@ def build_nodes():
     ng.links.new(ng.nodes['Group Input'].outputs[1], ng.nodes['切换.001'].inputs[0])
     ng.links.new(ng.nodes['Vector Math.011'].outputs[0], ng.nodes['对齐旋转至矢量'].inputs[2])
     ng.links.new(ng.nodes['对齐旋转至矢量'].outputs[0], ng.nodes['切换.001'].inputs[2])
+    ng.links.new(ng.nodes['时间缩放'].outputs[0], ng.nodes['Set Position'].inputs[3])
+    ng.links.new(ng.nodes['Named Attribute.006'].outputs[0], ng.nodes['时间缩放'].inputs[0])
+    ng.links.new(ng.nodes['缩放系数'].outputs[0], ng.nodes['时间缩放'].inputs[3])
     # ---- 物体实例化（10 节点）----
     ng = bpy.data.node_groups.new('物体实例化', 'GeometryNodeTree')
     out['物体实例化'] = ng
@@ -1677,7 +1674,7 @@ def build_nodes():
     n.inputs[13].default_value = [0.0, 0.0, 0.0]
     n.inputs[14].default_value = 1.0
     n.inputs[15].default_value = 1.0
-    n.inputs[16].default_value = 0.0
+    n.inputs[16].default_value = 0.004999999888241291
     n.inputs[17].default_value = [0.0, 0.0, 0.0, 1.0]
     n = ng.nodes.new('GeometryNodeGroup')
     n.name = '物体实例化'
@@ -1913,11 +1910,18 @@ def build_nodes():
 
 
 def install_drivers(c, ng):
-    """按 DRIVER_SPECS 建全部属性驱动，返回成功条数"""
+    """按 DRIVER_SPECS 建全部属性驱动，返回成功条数
+
+    spec 可以是 4 元组（驱动挂在传入的 ng 上）或 5 元组（第 5 项指定目标组名）。
+    """
     n = 0
-    for prop, path, var, expr in DRIVER_SPECS:
+    for spec in DRIVER_SPECS:
+        prop, path, var, expr = spec[:4]
+        target = ng
+        if len(spec) > 4:
+            target = bpy.data.node_groups.get(spec[4]) or ng
         try:
-            fc = ng.driver_add(path)
+            fc = target.driver_add(path)
             d = fc.driver
             d.type = 'SCRIPTED'
             while len(d.variables):
@@ -2046,6 +2050,14 @@ def build_system():
     for k, v in DEFAULT_EXTRA.items():
         ctrl_ob[k] = float(v)
     n = install_drivers(ctrl_ob, ng)
+    # 系数节点的输出被 driver 覆盖，重建瞬间可能是 0；先兜个 1.0（原速），
+    # 否则在驱动首次求值前粒子会完全静止
+    inner = bpy.data.node_groups.get(GROUP_INNER)
+    if inner is not None and inner.nodes.get(SCALE_NODE) is not None:
+        try:
+            inner.nodes[SCALE_NODE].outputs[0].default_value = 1.0
+        except Exception as ex:
+            log("缩放系数默认值设置失败:", ex)
     try:
         ensure_damping_param()
         apply_damping()
@@ -2632,19 +2644,18 @@ def _layout_row(layout, c):
 
 
 def _slow_box(layout):
-    """整体放慢：改 fps 与帧数，不改任何粒子参数"""
+    """整体放慢：只缩放每帧位移，不改参数、不改 fps、不改帧数"""
     box = layout.box()
     box.label(text="整体放慢", icon='TIME')
-    cur = time_scale()
+    box.prop(ctrl(), '["%s"]' % SCALE_KEY, text="速度", slider=True)
     row = box.row(align=True)
-    for scale, txt, fps_hint in SLOW_STEPS:
+    cur = time_scale()
+    for scale, txt in TIME_STEPS:
         op = row.operator("cpc.set_time_scale", text=txt,
                           depress=abs(cur - scale) < 1e-6)
         op.scale = scale
-    hint = [h for sc_, _t, h in SLOW_STEPS if abs(cur - sc_) < 1e-6]
-    box.label(text="当前：%s（%s）" % (_slow_label(), hint[0] if hint else "自定义"),
-              icon='CHECKMARK')
-    box.label(text="参数不变，只是每帧推进量变小；帧数同步放大", icon='BLANK1')
+    box.label(text="当前：%s" % _slow_label(), icon='CHECKMARK')
+    box.label(text="轨迹形状不变，只是整体变慢；改完要清缓存", icon='BLANK1')
 
 
 def _page_ctrl(layout, ob, c):

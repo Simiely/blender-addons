@@ -68,8 +68,12 @@ def run():
         fails.append("ng")
     ng = m.node_group()
     drv = len(ng.animation_data.drivers) if ng and ng.animation_data else 0
-    if not check("12 条驱动", drv == 12, drv):
+    if not check("外层 12 条驱动", drv == 12, drv):
         fails.append("drivers")
+    inner = bpy.data.node_groups.get(m.GROUP_INNER)
+    sub = len(inner.animation_data.drivers) if inner and inner.animation_data else 0
+    if not check("子组 1 条缩放驱动", sub == 1, sub):
+        fails.append("scale_driver")
     if not check("重复初始化被拒", m.build_system()[0] is False):
         fails.append("idempotent")
 

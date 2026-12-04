@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 2, 0),
+    "version": (2, 3, 0),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
@@ -118,6 +118,19 @@ DEFAULT_PARAMS = {
     "时间_起始帧": 0.0,
     "时间_结束帧": 1000.0,
 }
+# 整体放慢：scale 是"每帧推进量的比例"，fps 与帧数同步按 1/scale 放大。
+# 括号里的倍数是从实测拟合出来的（位移 = 1.18 + 31.8/fps），不是理论值 ——
+# 模拟里有一部分位移不随步长缩放，所以慢放有 1.9x 的硬上限。
+SLOW_STEPS = (
+    (1.00, "原速", "30 fps"),
+    (0.50, "慢 1.3x", "60 fps"),
+    (0.25, "慢 1.6x", "120 fps"),
+    (0.125, "慢 1.7x", "240 fps"),
+)
+SCALE_KEY = "时间_放慢"
+BASE_FPS_KEY = "时间_基准fps"
+BASE_END_KEY = "时间_基准帧数"
+
 DEFAULT_EXTRA = {
     "烘焙_起始帧": 0.0, "烘焙_结束帧": 1080.0,
     "面板_双列": 1.0, "运动_空气阻力": 0.0,
@@ -483,6 +496,55 @@ def apply_damping():
     sock.default_value = want
     invalidate_bake_state()
     return True
+
+
+# ---------------- 整体放慢 ----------------
+def time_scale():
+    c = ctrl()
+    try:
+        v = float(c.get(SCALE_KEY, 1.0)) if c else 1.0
+    except (TypeError, ValueError):
+        v = 1.0
+    return v if v > 0 else 1.0
+
+
+def _base(name, fallback):
+    c = ctrl()
+    if c is not None:
+        try:
+            v = int(c.get(name, 0))
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return int(fallback)
+
+
+def set_time_scale(scale):
+    """按比例整体放慢：fps 与帧数同步放大，物理时长不变"""
+    c = ctrl()
+    sc = bpy.context.scene
+    if c is None:
+        return False, "找不到 %s" % CTRL_NAME
+    fps0 = _base(BASE_FPS_KEY, sc.render.fps)
+    end0 = _base(BASE_END_KEY, sc.frame_end)
+    c[BASE_FPS_KEY] = float(fps0)
+    c[BASE_END_KEY] = float(end0)
+    c[SCALE_KEY] = float(scale)
+    sc.render.fps = max(1, int(round(fps0 / scale)))
+    sc.frame_end = max(2, int(round(end0 / scale)))
+    c["烘焙_结束帧"] = float(sc.frame_end)
+    clear_cache()
+    return True, "已设 %s：%d fps / %d 帧（缓存已清，重新播放即生效）" % (
+        _slow_label(), sc.render.fps, sc.frame_end)
+
+
+def _slow_label():
+    cur = time_scale()
+    for sc_, txt, _d in SLOW_STEPS:
+        if abs(cur - sc_) < 1e-6:
+            return txt
+    return "%d%%" % round(cur * 100)
 
 
 # ---- 阻尼自动应用 ----
@@ -2210,6 +2272,20 @@ class CPC_OT_preset_load(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class CPC_OT_set_time_scale(bpy.types.Operator):
+    bl_idname = "cpc.set_time_scale"
+    bl_label = "整体放慢"
+    bl_description = "所有参数不变，整体降低每帧推进量；fps 与帧数同步放大，物理时长不变"
+    bl_options = {'REGISTER', 'UNDO'}
+    scale: FloatProperty(default=1.0, min=0.05, max=4.0)
+
+    def execute(self, context):
+        ok, msg = set_time_scale(self.scale)
+        self.report({'INFO'} if ok else {'ERROR'}, msg)
+        redraw_ui()
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
 class CPC_OT_build_system(bpy.types.Operator):
     bl_idname = "cpc.build_system"
     bl_label = "初始化粒子系统"
@@ -2555,10 +2631,27 @@ def _layout_row(layout, c):
                  depress=two).two_col = True
 
 
+def _slow_box(layout):
+    """整体放慢：改 fps 与帧数，不改任何粒子参数"""
+    box = layout.box()
+    box.label(text="整体放慢", icon='TIME')
+    cur = time_scale()
+    row = box.row(align=True)
+    for scale, txt, fps_hint in SLOW_STEPS:
+        op = row.operator("cpc.set_time_scale", text=txt,
+                          depress=abs(cur - scale) < 1e-6)
+        op.scale = scale
+    hint = [h for sc_, _t, h in SLOW_STEPS if abs(cur - sc_) < 1e-6]
+    box.label(text="当前：%s（%s）" % (_slow_label(), hint[0] if hint else "自定义"),
+              icon='CHECKMARK')
+    box.label(text="参数不变，只是每帧推进量变小；帧数同步放大", icon='BLANK1')
+
+
 def _page_ctrl(layout, ob, c):
     layout.label(text="参数控制器：%s" % ob.name, icon='EMPTY_DATA')
     _summary(layout, c)
 
+    _slow_box(layout)
     _layout_row(layout, c)
     if float(c.get("面板_双列", 1.0)) >= 0.5:
         _draw_params_two_col(layout, c, GROUPS)
@@ -2717,6 +2810,7 @@ class CPC_PT_params(bpy.types.Panel):
 
 
 _CLASSES = (CPC_OT_apply_damp,
+           CPC_OT_set_time_scale,
            CPC_OT_set_layout,
            CPC_OT_set_damp, CPC_OT_set_emit_mode,
            CPC_MT_emit_mode,

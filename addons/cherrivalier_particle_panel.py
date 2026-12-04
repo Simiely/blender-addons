@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 1, 1),
+    "version": (2, 2, 0),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
@@ -24,6 +24,7 @@ bl_info = {
 import bpy
 import json
 import os
+import time
 from bpy.props import StringProperty, FloatProperty, BoolProperty
 
 # ------------------------------------------------------------------
@@ -482,6 +483,72 @@ def apply_damping():
     sock.default_value = want
     invalidate_bake_state()
     return True
+
+
+# ---- 阻尼自动应用 ----
+# 面板值只写到自定义属性上，节点用的是 socket，两者是分开的两份数据。
+# 早期要求用户点「应用阻尼并清缓存」，但很容易漏（UI 显示 100、节点还是 0）。
+# 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
+# 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
+DAMP_DEBOUNCE = 0.8
+TIMER_VER = 3
+TIMER_NS = "cherrivalier_damp_ver"
+_damp_state = {"last": 0.0, "stamp": 0.0, "done": 0.0}
+
+
+def damp_pending():
+    """面板值与节点值是否不一致（面板用来显示状态，只读）"""
+    sock = socket_of(DAMP_NAME)
+    if sock is None:
+        return False
+    try:
+        return abs(float(sock.default_value) - damp_k()) > 1e-9
+    except Exception:
+        return False
+
+
+@bpy.app.handlers.persistent
+def _on_load(*args):
+    """加载文件会清空 driver_namespace，这里把定时器版本号补回去，
+    否则 _damp_auto 会以为自己是旧插件留下的定时器而自注销。"""
+    try:
+        bpy.app.driver_namespace[TIMER_NS] = TIMER_VER
+    except Exception as ex:
+        log("恢复定时器版本号失败:", ex)
+
+
+def _damp_auto():
+    try:
+        # 版本号对不上说明是旧插件留下的定时器，返回 None 让它自己注销
+        if bpy.app.driver_namespace.get(TIMER_NS) != TIMER_VER:
+            return None
+        if _busy["flag"]:
+            return 0.5
+        c = ctrl()
+        sock = socket_of(DAMP_NAME)
+        if c is None or sock is None:
+            return 0.5
+        want = damp_k()
+        cur = float(sock.default_value)
+        if abs(want - cur) < 1e-9:
+            _damp_state["stamp"] = 0.0
+            return 0.5
+        now = time.time()
+        if abs(want - _damp_state["last"]) > 1e-9:   # 还在拖，重新计时
+            _damp_state["last"] = want
+            _damp_state["stamp"] = now
+            return 0.5
+        if now - _damp_state["stamp"] < DAMP_DEBOUNCE:
+            return 0.5
+        sock.default_value = want
+        invalidate_bake_state()
+        clear_cache()
+        _damp_state["done"] = want
+        log("阻尼自动应用: k=%.5f（缓存已清）" % want)
+        redraw_ui()
+    except Exception as ex:
+        log("阻尼自动应用失败:", ex)
+    return 0.5
 
 
 # ---------------- 发射模式 ----------------
@@ -2510,8 +2577,12 @@ def _page_ctrl(layout, ob, c):
         box.label(text="最终范围 ≈ 初速度 ÷ 阻尼，与时长无关", icon='BLANK1')
     else:
         box.label(text="匀速漂移；加阻尼要同步提高初速度", icon='INFO')
+    if damp_pending():
+        box.label(text="已改，正在自动应用…", icon='SORTTIME')
+    else:
+        box.label(text="已同步到节点", icon='CHECKMARK')
     box.operator("cpc.apply_damp", icon='CHECKMARK',
-                 text="应用阻尼并清缓存")
+                 text="立即应用（手动）")
 
     _preset_box(layout, c)
 
@@ -2677,9 +2748,27 @@ def register():
             log("!! socket 校验:", p)
     except Exception as ex:
         log("socket 校验跳过:", ex)
+    try:
+        bpy.app.driver_namespace[TIMER_NS] = TIMER_VER
+        if _on_load not in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.append(_on_load)
+        if not bpy.app.background and not bpy.app.timers.is_registered(_damp_auto):
+            bpy.app.timers.register(_damp_auto, first_interval=0.5, persistent=True)
+    except Exception as ex:
+        log("阻尼同步定时器注册失败:", ex)
 
 
 def unregister():
+    try:
+        if bpy.app.timers.is_registered(_damp_auto):
+            bpy.app.timers.unregister(_damp_auto)
+    except Exception:
+        pass
+    try:
+        if _on_load in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.remove(_on_load)
+    except Exception:
+        pass
     for cls in reversed(_CLASSES):
         try:
             bpy.utils.unregister_class(cls)

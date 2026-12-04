@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.0 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.1 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -151,6 +151,8 @@ blender-addons/
   否则粒子走得慢却照常出生会堆积；实测 0.1 / 0.02 档 f30 实例数
   正好是 1.0 档的 0.100 / 0.020 倍。旧工程由幂等的 `ensure_emit_scale()`
   在 `register()` / `load_post` / 定时器 / 设系数时自动补变量，不用重建系统。
+  v2.5.1 起系数**任意正数**（操作符去掉 min/max，只挡 ≤0），`ensure_scale_ui()`
+  补自定义属性 UI 元数据让滑块可拖；实测 0.01–4× 严格线性，10× 起因出界删除偏离。
   给现有节点组加参数**别往 interface 中间插 socket**（驱动索引会全错位），
   用独立 Value 节点 + driver。
   实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。

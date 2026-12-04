@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.0（commit `419fa71`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.1（commit `2e8dd25`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -36,6 +36,13 @@
 - ★ **driver 表达式引用的每个变量都要显式 `.variables.new()`**：把表达式改成 `v * scale`
   却只建了 `v`，driver 会静默失效（密度停在旧值，界面不报错）。表达式和变量表必须一起维护；
   插件用 `EXTRA_DRIVER_VARS` 按表达式里出现的名字自动注入，别手写死一条分支。
+- ★ **操作符 `FloatProperty(min=..., max=...)` 会静默 clamp Python 赋值**：
+  `row.operator(...).scale = 0.02` 遇上 `min=0.05`，实际写入 0.05 —— 按钮写着 2%、
+  值却是 5%，**不报错、高亮判断也对不上**。纯乘性 / 纯数学的参数别设人为上下限；
+  真要挡非法值，在动作层函数里显式校验并返回可读错误（`set_time_scale()` 只挡 ≤0）。
+- **自定义属性要显式设 `id_properties_ui()`**：不设时 Blender 给的 soft_min/soft_max 是
+  `±3.4e38`，`prop(..., slider=True)` 根本拖不动，`default` 还是 `0.0`（重置成默认值会把系统打到异常状态）。
+  旧工程靠幂等迁移补元数据，判据要包含 `default`，否则已迁移过的工程不会刷新。
 - **对旧工程的迁移函数必须幂等**：挂在 `register()` / `load_post` / 定时器上的迁移会被反复调用。
   先查「变量是否已存在」再改，否则会重复加变量、或把表达式叠成 `v * scale * scale`。
   另注意 `bpy.app.driver_namespace` 在加载 `.blend` 时会清空，定时器要用 `load_post` 补版本号

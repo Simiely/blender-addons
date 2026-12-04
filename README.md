@@ -16,7 +16,7 @@
 | 4 | **SketchUp Importer** | 导入 `.skp` 模型到 Blender。**第三方插件的 5.x 兼容修改版**（上游 fork：[`Simiely/Sketchup_Importer`](https://github.com/Simiely/Sketchup_Importer) ← [`RedHaloStudio/Sketchup_Importer`](https://github.com/RedHaloStudio/Sketchup_Importer)），含 cp37~cp314 多版二进制 | v0.27.0 | 2.80+ | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) ⚠️ **需解压** |
 | 5 | **Import MAX**<br>Import Autodesk MAX | 导入 `.max`（Autodesk 3ds Max）场景：网格 + 材质，第三方插件的 Blender 4.2+ 兼容版 | v1.9.2 | 4.2+ | [`io_scene_max/`](./addons/io_scene_max) ⚠️ **包目录·第三方** |
 | 6 | **AI 联调桥**<br>AI Bridge | 常驻 socket 桥：AI agent（WorkBuddy / 脚本）直连 Blender 执行 Python。**随 Blender 自启、端口可切换、侧栏显示连接/执行状态、操作日志写入文本块**；协议兼容 `blender-tips` 的 `send.py` | v1.1.0 | 4.2+ | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) |
-| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢；纯代码一键重建整套节点树，无资产包依赖 | v2.5.0 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
+| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢；纯代码一键重建整套节点树，无资产包依赖 | v2.5.1 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
 
 > **状态说明**：✅ 稳定可用　⚠️ **包目录形态**（SketchUp Importer 需解压；Import MAX 是扩展包目录，
 > 安装方式与单文件插件不同，见下文）
@@ -155,10 +155,12 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
    阻尼改动由去抖定时器自动写入节点并清缓存，不需要手动「应用」
 4. **阻尼**：面板刻度 `0–100`，内部映射到节点 `0–0.005`。`0` 匀速、`10` 约 240 帧减速到 5%、
    `40+` 百帧内刹停。**阻尼不省时间** —— 想让粒子快速铺开必须同时提高初速度
-5. **整体放慢**：滑块 `0.02–1.0` + 五档按钮（100% / 50% / 25% / 10% / 2%）。
-   子组里的 SCALE 节点缩放**每帧位移**，密度驱动同步乘上同一系数缩放**发射量**，
-   所以慢放时粒子不会堆积；场景 fps 与帧范围不变，任意倍率、没有上限。
-   `运动_时间缩放` 可以直接 K 关键帧（改完清缓存、回 0 帧连续播放）
+5. **整体放慢**：滑块 + 五档按钮（100% / 50% / 25% / 10% / 2%），**速度可手输任意正数**
+   （`<1` 减速、`1` 原速、`>1` 加速，必须 > 0）。子组里的 SCALE 节点缩放**每帧位移**，
+   密度驱动同步乘上同一系数缩放**发射量**，所以慢放时粒子不会堆积；
+   场景 fps 与帧范围不变，任意倍率、没有上限（实测 0.01–4× 严格线性，
+   10× 以上粒子会冲出显示区域被删）。`运动_时间缩放` 可以直接 K 关键帧
+   （改完清缓存、回 0 帧连续播放）
 6. **烘焙**：只在需要时间轴跳帧时做。必须**从第 0 帧起烤**（从中间起烤会让所有帧错位且不报错），
    区间外不续算；体积预估 `密度 × 0.157 GB × 帧数 / 1080`，超 0.5 GB 会先确认
 
@@ -196,7 +198,7 @@ blender-addons/
 ├── tools/             # 维护工具（不参与 Blender 加载）
 │   └── export_nodes.py          # 节点树 → Python 代码导出器
 └── tests/             # 无头回归
-    └── test_cherrivalier.py     # 粒子控制台 27 项
+    └── test_cherrivalier.py     # 粒子控制台 34 项
 ```
 
 ## 文档规范

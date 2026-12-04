@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.8（commit `089b784`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.9（commit `fa347aa`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -135,6 +135,14 @@
   `ob.driver_add("empty_display_size")` 可用且**实时跟随**。用
   `empty_display_type='SPHERE'` 的 Empty 当"范围指示器"很合适 —— 空物体不进渲染、
   不参与模拟，挂在父级下还能自动跟随位置。
+- ★ **`GeometryNodeSwitch.input_type` RNA 默认是 `'GEOMETRY'`**，而 `nodes.new()` 给的可能是
+  `'FLOAT'`；要用矢量分支**必须显式 `node.input_type = 'VECTOR'`**，否则接上去求值恒 0。
+  这是「枚举不能按 RNA 默认值过滤」那条的又一实例。
+  另：`Switch` / `Compare` 的 socket **按名字取**（`inputs["Switch"]` / `["False"]` / `["True"]` /
+  `outputs["Result"]`）—— `input_type` 一变下标就可能漂。
+- ★ **数量由用户动态加减的东西，别塞进生成区**：生成区只能是固定节点树。
+  像「多发射方向」这种用户随时加/删对象的，整条链放在迁移层按当前对象**重建**，
+  用一个标记（如 `ng["多方向_对象"]`）走快速路径。见 `ensure_multi_direction()`。
 - ★ **`node.inputs[i]` 每次返回新的 socket 包装对象，不能用 `is` / `==` 比较两个 socket**。
   `[i for i, s in enumerate(node.inputs) if s is target]` 永远是空列表 → `IndexError`。
   找 socket 只能**按名字或按下标**，拿到下标后再取 `node.inputs[idx]` 用。

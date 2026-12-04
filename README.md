@@ -16,7 +16,7 @@
 | 4 | **SketchUp Importer** | 导入 `.skp` 模型到 Blender。**第三方插件的 5.x 兼容修改版**（上游 fork：[`Simiely/Sketchup_Importer`](https://github.com/Simiely/Sketchup_Importer) ← [`RedHaloStudio/Sketchup_Importer`](https://github.com/RedHaloStudio/Sketchup_Importer)），含 cp37~cp314 多版二进制 | v0.27.0 | 2.80+ | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) ⚠️ **需解压** |
 | 5 | **Import MAX**<br>Import Autodesk MAX | 导入 `.max`（Autodesk 3ds Max）场景：网格 + 材质，第三方插件的 Blender 4.2+ 兼容版 | v1.9.2 | 4.2+ | [`io_scene_max/`](./addons/io_scene_max) ⚠️ **包目录·第三方** |
 | 6 | **AI 联调桥**<br>AI Bridge | 常驻 socket 桥：AI agent（WorkBuddy / 脚本）直连 Blender 执行 Python。**随 Blender 自启、端口可切换、侧栏显示连接/执行状态、操作日志写入文本块**；协议兼容 `blender-tips` 的 `send.py` | v1.1.0 | 4.2+ | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) |
-| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖 | v2.5.8 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
+| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖 | v2.5.9 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
 
 > **状态说明**：✅ 稳定可用　⚠️ **包目录形态**（SketchUp Importer 需解压；Import MAX 是扩展包目录，
 > 安装方式与单文件插件不同，见下文）
@@ -176,6 +176,10 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
    - **力与速度同向时只变速不成弧**：初速度方向由本物体的**位置**决定、风向由**旋转**决定，
      两者独立；要出弧就把这个空转一下，或直接用径向力（天然会弯）
    - 默认 `0 / 0`（范围 2.0）= 不施力，与原版一致。改完清缓存
+   - **多发射方向**：选中 `CTRL_发射方向` 按 `Ctrl+D` 复制、挪到别处，就是多一股方向
+     （最多 4 股）。粒子出生时**就近认主**，离哪个空近就往哪飞。方向 = 从锚点指向该空，
+     挪动它就改方向。删副本自动退回单股。注意空的位置同时决定方向和"势力范围"，
+     要对半分就把它俩摆在发射盘两侧
    - **影响范围看得见**：`CTRL_风力范围` / `CTRL_径向范围` 两个线框球挂在发射方向物体下，
      半径实时跟随「范围」参数；选中球也能直接改半径。空物体不进渲染，纯视口提示
    - 实测 f30：原状 meanZ 二阶差分 0.00093（直线），开风力后 0.05720（61 倍弯曲）
@@ -216,7 +220,7 @@ blender-addons/
 ├── tools/             # 维护工具（不参与 Blender 加载）
 │   └── export_nodes.py          # 节点树 → Python 代码导出器
 └── tests/             # 无头回归 + 静态护栏
-    ├── test_cherrivalier.py     # 粒子控制台 91 项（需 Blender）
+    ├── test_cherrivalier.py     # 粒子控制台 101 项（需 Blender）
     └── test_guards.py           # 静态护栏 22 项（纯 Python，无需 Blender）
 ```
 

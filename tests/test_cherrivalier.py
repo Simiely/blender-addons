@@ -619,6 +619,48 @@ def run():
                  not any(x in dir_txt for x in ("杀死强度", "噪波强度"))):
         fails.append("ui_leak2")
 
+    # 未烘焙警告：Simulation Zone 没定帧时，Cycles 定帧渲染会一直重解/抖动
+    class _R2:
+        def __init__(self, sink):
+            self.sink = sink
+
+        def __getattr__(self, k):
+            if k == "label":
+                def _lab(*a, **kw):
+                    self.sink.append(str(kw.get("text", "")))
+                    return _R2(self.sink)
+                return _lab
+            return lambda *a, **kw: _R2(self.sink)
+
+        def box(self):
+            return _R2(self.sink)
+
+        def column(self, align=False):
+            return _R2(self.sink)
+
+        def row(self, align=True):
+            return _R2(self.sink)
+
+        def split(self, factor=0.5, align=False):
+            return _R2(self.sink)
+
+        def progress(self, **kw):
+            return None
+
+        def operator(self, *a, **kw):
+            return _R2(self.sink)
+
+        def menu(self, *a, **kw):
+            return _R2(self.sink)
+
+    sink = []
+    m._bake_alert(_R2(sink))
+    if not check("未烘焙时给出醒目警告", any("模拟未烘焙" in t for t in sink), sink):
+        fails.append("bake_alert")
+    if not check("警告里指明了出路（点烘焙）",
+                 any("烘焙" in t for t in sink)):
+        fails.append("bake_alert_hint")
+
     log("=== 8.6 多发射方向（v2.5.9）===")
     objs = m._direction_objects()
     if not check("默认只有一股方向", len(objs) == 1, [o.name for o in objs]):

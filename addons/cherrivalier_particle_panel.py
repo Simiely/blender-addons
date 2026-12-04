@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 9),
+    "version": (2, 5, 10),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -3414,8 +3414,28 @@ def _slow_box(layout):
     box.label(text="轨迹形状不变，只是整体变慢；改完要清缓存", icon='BLANK1')
 
 
+def _bake_alert(layout):
+    """未烘焙时给一条醒目提示。
+
+    Simulation Zone 的状态**只在顺序播放或烘焙后才可靠**。定帧不动时用 Cycles
+    渲染，每次同步都得把全部帧从头重解一遍 —— 症状就是「粒子一直在抖 / 渲染一直
+    在刷新」。这不是插件在动它，是模拟区没定帧。点「烘焙」即可。
+    """
+    try:
+        if not needs_bake():
+            return
+    except Exception:
+        return
+    box = layout.box()
+    box.alert = True
+    box.label(text="模拟未烘焙 —— 定帧下渲染会抖、会一直刷新", icon='ERROR')
+    box.label(text="Simulation Zone 只有顺序播放或烘焙后状态才可靠", icon='BLANK1')
+    box.label(text="点下方「烘焙」把这一段定帧，之后画面完全静止", icon='INFO')
+
+
 def _page_ctrl(layout, ob, c):
     layout.label(text="参数控制器：%s" % ob.name, icon='EMPTY_DATA')
+    _bake_alert(layout)
     _summary(layout, c)
 
     _slow_box(layout)
@@ -3449,6 +3469,7 @@ def _page_emitter(layout, ob, c):
 
 def _page_region(layout, ob, c):
     layout.label(text="显示区域：%s" % ob.name, icon='MESH_CUBE')
+    _bake_alert(layout)
     box = layout.box()
     box.label(text="范围")
     box.prop(ob, "scale", text="缩放")
@@ -3510,6 +3531,7 @@ def _page_force_range(layout, ob, c):
 
 def _page_carrier(layout, ob, c):
     layout.label(text="粒子载体：%s" % ob.name, icon='POINTCLOUD_DATA')
+    _bake_alert(layout)
     est = estimate_bake_gb()
     baked, stale = is_baked(), needs_bake()
     busy = _busy["flag"]

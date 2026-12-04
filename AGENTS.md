@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.6（commit `585e002`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.7（commit `1b2161c`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -107,6 +107,11 @@
   时，附属物的创建/补挂**必须放在快速路径 return 之前**，否则存量工程永远走快速路径、
   附属物永远补不上。v2.5.6 的影响范围球就踩了这个（球的创建挪到 `ensure_force_field()`
   的快速路径之前才生效）。
+- ★ **UI 组合别用 `GROUPS[±1]` 这类位置下标**：往组列表**末尾追加一项**就会静默改掉
+  别的页面 —— v2.5.5 加「力场」组后 `_page_region` 的 `GROUPS[-1]` 指到了力场，
+  显示区域页的杀死强度/噪波被顶掉（v2.5.7 修）。页面要按**模块常量/名字**引用参数表
+  （`BOUNDARY_ITEMS` / `FORCE_ITEMS`），并加一条**页面归属回归**：
+  用记录型假 layout 抓 `prop(text=...)`，断言每个页面画的是自己那组、且互不混入。
 - ★ **视口显示类的属性可以直接挂 driver**：`Object.empty_display_size` 是普通 float RNA 属性，
   `ob.driver_add("empty_display_size")` 可用且**实时跟随**。用
   `empty_display_type='SPHERE'` 的 Empty 当"范围指示器"很合适 —— 空物体不进渲染、

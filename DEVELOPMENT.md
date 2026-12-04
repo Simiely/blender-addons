@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.4 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.5 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -131,10 +131,10 @@ blender-addons/
 - **SketchUp Importer**：导入 `.skp`。官方插件在 Blender 5.x 上的兼容问题已修复，
   包内含 cp37~cp314 多版 `.pyd`。**非自研**，是第三方插件的兼容修改版。
 
-- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（14 项分 6 组，
+- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（18 项分 7 组，
   单/双列）、阻尼滑块（面板 0–100 映射节点 0–0.005，改后由去抖定时器自动应用）、
   发射模式菜单、缓存烘焙（体积预估内联 + 超 0.5 GB 二次确认），空文件可一键初始化整套系统。
-  **实现要点**：主体是 156 个几何节点，单文件带不了资产包，所以把节点树翻译成 1334 行
+  **实现要点**：主体是 167 个几何节点，单文件带不了资产包，所以把节点树翻译成 1446 行
   Python（`tools/export_nodes.py` 生成，位于 `# ==== BEGIN/END GENERATED` 之间），
   初始化时用 `nodes.new()` 重建，与原节点树求值完全等价。
   三个必须记住的坑：① 组节点要先赋 `node_tree` 再设 inputs；② 模拟区必须
@@ -164,6 +164,12 @@ blender-addons/
   默认 0/0/5 时附加距离恒为 0，旧工程加载后画面不变。
   实测 k=5 / f100：21734 → 内收 60 = 19536 → 内收 100 = 0 个实例，
   平均尺寸 0.006876 → 0.002879。
+  v2.5.5 起**轨迹可画弧线**：`简易粒子系统` 上一直空着的 `加速度矢量（累积）`
+  每帧 `A += a·dt` 再累加进位置 ⇒ 天然二次增长。新增 11 个节点把两股力合成后喂给它 ——
+  风力沿 `CTRL_发射方向` 旋转的 +Z，径向力以该物体位置为中心（正推/负吸），
+  各自带「强度 + 影响范围」（SMOOTHSTEP 距离衰减）。
+  注意**力与速度同向时只变速不成弧**：风向取旋转、初速度取位置，是两套独立的量。
+  实测 f30：原状 meanZ 二阶差分 0.00093（直线），开风力后 0.05720（61 倍）。
   实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；

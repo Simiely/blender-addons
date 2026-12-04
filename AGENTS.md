@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.4（commit `1136655`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.5（commit `3ea9797`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -11,7 +11,7 @@
 - **单文件 legacy addon**（完整 `bl_info`，不用 `blender_manifest.toml`）
 - 交付路径：`addons/<插件名>.py`，**文件名 = 模块名**（`workbench_quick_render.py` → `workbench_quick_render`）
 - **粒子控制台有「生成区」**：`cherrivalier_particle_panel.py` 里
-  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1334 行是
+  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1446 行是
   `tools/export_nodes.py` 的产物，**勿手改**。改了节点树就重跑导出器（只替换这一段）
 - **唯一例外（包目录形态 · 第三方）**：`addons/sketchup_importer.zip` 与 `addons/io_scene_max/` 都是**第三方插件**，
   不适用上面「单文件」两条。`sketchup_importer.zip`（含 cp37~cp314 多版 `.pyd` + `SketchUpAPI.dll`）需 `.gitignore` 里的
@@ -102,6 +102,10 @@
   注销旧类 / 旧定时器 / 旧 `load_post`，reload 后再 `register()`，
   否则 `bpy.types` 里残留旧面板类，且 `unregister()` 里比对的是新函数对象、摘不掉旧 handler。
   热改 `SCALE_UI` 之类的常量会被 0.5 秒定时器按模块常量刷回，必须同时改模块。
+- ★ **`node.inputs[i]` 每次返回新的 socket 包装对象，不能用 `is` / `==` 比较两个 socket**。
+  `[i for i, s in enumerate(node.inputs) if s is target]` 永远是空列表 → `IndexError`。
+  找 socket 只能**按名字或按下标**，拿到下标后再取 `node.inputs[idx]` 用。
+  同理 `node.outputs[i]`、`interface.items_tree` 的元素也是包装对象。
 - ★ **改代码前先量**：判断「要不要重构」不要凭感觉，跑 `analyze_arch.py`（AST 调用图）+ `radon cc/mi`
   + 重复度，并按三条判据决策（触发条件是否出现 / 改完能否被自动化接住 / 收益是「防未来」还是「解当下痛点」）。
   完整方法见技能 `python-arch-audit`，本仓库的例子见 [`docs/技术债与重构计划.md`](./docs/技术债与重构计划.md)。

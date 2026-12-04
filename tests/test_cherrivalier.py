@@ -9,7 +9,7 @@
 覆盖
 ----
 初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼
-→ 发射模式 → 布局 → 跑帧求值 → 收尾清理
+→ 发射量缩放 → 发射模式 → 布局 → 跑帧求值 → 收尾清理
 
 注意
 ----
@@ -95,6 +95,28 @@ def run():
                  node.inputs[3].default_value):
         fails.append("driver")
 
+    # v2.5.0：发射量随整体放慢缩放（密度驱动挂 scale 变量）
+    dens_fc = [f for f in ng.animation_data.drivers
+               if '简易粒子系统' in f.data_path and 'inputs[3].default_value' in f.data_path]
+    if not check("密度驱动存在", bool(dens_fc)):
+        fails.append("dens_fc")
+    else:
+        drv = dens_fc[0].driver
+        if not check("密度驱动含 scale 变量", 'scale' in [v.name for v in drv.variables],
+                     [v.name for v in drv.variables]):
+            fails.append("emit_var")
+        if not check("密度表达式 v * scale", drv.expression.strip() == 'v * scale', drv.expression):
+            fails.append("emit_expr")
+    c[m.SCALE_KEY] = 0.25
+    c.update_tag(refresh={'DATA'})
+    bpy.context.view_layer.update()
+    if not check("系数0.25 -> 密度socket=50",
+                 abs(node.inputs[3].default_value - 50.0) < 1e-4, node.inputs[3].default_value):
+        fails.append("emit_scale")
+    c[m.SCALE_KEY] = 1.0
+    c.update_tag(refresh={'DATA'})
+    bpy.context.view_layer.update()
+
     log("=== 5. 阻尼 ===")
     c["运动_空气阻力"] = 10.0
     m.apply_damping()
@@ -139,6 +161,28 @@ def run():
             if i.is_instance and i.parent and i.parent.original == ob)
     if not check("30 帧有粒子", n > 10000, n):
         fails.append("eval")
+
+    # v2.5.0：慢放时发射量同步减少，粒子不堆积
+    def _count(scale):
+        c[m.SCALE_KEY] = scale
+        c.update_tag(refresh={'DATA'})
+        sc.frame_set(0)
+        bpy.context.view_layer.update()
+        for f in range(1, 31):
+            sc.frame_set(f)
+            bpy.context.view_layer.update()
+        dg2 = bpy.context.evaluated_depsgraph_get()
+        dg2.update()
+        return sum(1 for i in dg2.object_instances
+                   if i.is_instance and i.parent and i.parent.original == ob)
+
+    n_slow = _count(0.1)
+    ratio = n_slow / n if n else 0
+    if not check("0.1 档粒子数约为 1/10", 0.06 < ratio < 0.15,
+                 "%.3f (%d/%d)" % (ratio, n_slow, n)):
+        fails.append("emit_count")
+    c[m.SCALE_KEY] = 1.0
+    c.update_tag(refresh={'DATA'})
 
     log("=== 8. 面板绘制（假 layout 冒烟）===")
     class _Op:

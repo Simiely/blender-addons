@@ -1,15 +1,16 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 4, 1),
+    "version": (2, 5, 0),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
-    "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
+    "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
     "category": "Object",
 }
 
 # ------------------------------------------------------------------
-# 本文件既是 Blender addon，也作为 .blend 文本块（use_module=True）运行。
+# 本文件是独立安装的单文件 Blender addon：不依赖 .blend 文本块、不带资产包，
+# 节点树全部由「生成区」里的代码在初始化时重建（use_module 已关闭）。
 #
 # 分层约定（改代码时请遵守）：
 #   ① 配置   名称表、参数表、socket 名 —— 参数表 GROUPS 是唯一来源
@@ -99,8 +100,13 @@ SCALE_KEY = "运动_时间缩放"
 SCALE_NODE = "缩放系数"
 GROUP_INNER = "简易粒子系统"  # 系数节点在子组里，驱动要挂在子组上
 
+# 驱动表达式里除主变量外还需要注入的变量（名字 → 控制器属性）
+# 目前只有密度用到 scale：发射量随时间缩放一起变，避免慢放堆积
+EXTRA_DRIVER_VARS = {"scale": SCALE_KEY}
+
 DRIVER_SPECS = (
-    ("形状_密度", 'nodes["简易粒子系统"].inputs[3].default_value', "v", "v"),
+    # 密度乘上时间缩放：慢放时发射量同步减少，否则粒子走得慢却照常出生 → 堆积
+    ("形状_密度", 'nodes["简易粒子系统"].inputs[3].default_value', "v", "v * scale"),
     ("形状_生命周期", 'nodes["简易粒子系统"].inputs[7].default_value', "v", "v"),
     ("形状_随机种子", 'nodes["简易粒子系统"].inputs[4].default_value', "v", "v"),
     ("运动_初速度", 'nodes["矢量运算.002"].inputs[3].default_value', "v", "v"),
@@ -506,15 +512,48 @@ def time_scale():
     return v if v > 0 else 1.0
 
 
+def ensure_emit_scale():
+    """旧工程迁移：密度驱动挂上 scale 变量，让发射量随整体放慢一起缩放。
+
+    幂等：变量已在就直接返回。纯内存检查，定时器每 0.5 秒调一次没有开销。
+    这样旧工程不用重建系统、不用手改驱动，加载新插件后自动获得 v2.5.0 行为。
+    """
+    ng = node_group()
+    c = ctrl()
+    if not ng or not c or not ng.animation_data:
+        return False
+    path = 'nodes["简易粒子系统"].inputs[3].default_value'
+    for fc in ng.animation_data.drivers:
+        if path not in fc.data_path:
+            continue
+        d = fc.driver
+        names = [v.name for v in d.variables]
+        if 'scale' in names:
+            return True
+        main = names[0] if names else 'v'
+        ev = d.variables.new()
+        ev.name = 'scale'
+        ev.type = 'SINGLE_PROP'
+        ev.targets[0].id = c
+        ev.targets[0].data_path = '["%s"]' % SCALE_KEY
+        d.expression = "%s * scale" % main
+        return True
+    return False
+
+
 def set_time_scale(scale):
     """只改系数，不碰 fps / 帧数 / 任何接口"""
     c = ctrl()
     if c is None:
         return False, "找不到 %s" % CTRL_NAME
+    try:
+        ensure_emit_scale()
+    except Exception as ex:
+        log("密度驱动迁移失败:", ex)
     c[SCALE_KEY] = float(scale)
-    c.update_tag()
+    c.update_tag(refresh={'DATA'})
     invalidate_bake_state()
-    return True, "整体放慢 → %s（轨迹不变，只是变慢；需清缓存重算）" % _slow_label()
+    return True, "整体放慢 → %s（位移与发射量同步缩放；需清缓存重算）" % _slow_label()
 
 
 def _slow_label():
@@ -531,7 +570,7 @@ def _slow_label():
 # 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
 # 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
 DAMP_DEBOUNCE = 0.8
-TIMER_VER = 3
+TIMER_VER = 4
 TIMER_NS = "cherrivalier_damp_ver"
 _damp_state = {"last": 0.0, "stamp": 0.0, "done": 0.0}
 
@@ -555,6 +594,10 @@ def _on_load(*args):
         bpy.app.driver_namespace[TIMER_NS] = TIMER_VER
     except Exception as ex:
         log("恢复定时器版本号失败:", ex)
+    try:
+        ensure_emit_scale()
+    except Exception as ex:
+        log("密度驱动迁移失败:", ex)
 
 
 def _damp_auto():
@@ -562,6 +605,7 @@ def _damp_auto():
         # 版本号对不上说明是旧插件留下的定时器，返回 None 让它自己注销
         if bpy.app.driver_namespace.get(TIMER_NS) != TIMER_VER:
             return None
+        ensure_emit_scale()
         if _busy["flag"]:
             return 0.5
         c = ctrl()
@@ -1925,6 +1969,14 @@ def install_drivers(c, ng):
             v.type = 'SINGLE_PROP'
             v.targets[0].id = c
             v.targets[0].data_path = '["%s"]' % prop
+            # 表达式里引用的附加变量（如密度驱动里的 scale）一并注入
+            for extra_name, extra_prop in EXTRA_DRIVER_VARS.items():
+                if extra_name in expr and extra_name != var:
+                    ev = d.variables.new()
+                    ev.name = extra_name
+                    ev.type = 'SINGLE_PROP'
+                    ev.targets[0].id = c
+                    ev.targets[0].data_path = '["%s"]' % extra_prop
             d.expression = expr
             n += 1
         except Exception as ex:
@@ -2194,7 +2246,7 @@ class CPC_OT_set_layout(bpy.types.Operator):
 class CPC_OT_set_time_scale(bpy.types.Operator):
     bl_idname = "cpc.set_time_scale"
     bl_label = "整体放慢"
-    bl_description = "所有参数不变，只缩放每帧位移；轨迹形状不变，改完要清缓存重算"
+    bl_description = "整体降速：每帧位移与发射量按同一系数缩放，参数不变；改完要清缓存"
     bl_options = {'REGISTER', 'UNDO'}
     scale: FloatProperty(default=1.0, min=0.05, max=4.0)
 
@@ -2542,6 +2594,7 @@ def _slow_box(layout):
                           depress=abs(cur - scale) < 1e-6)
         op.scale = scale
     box.label(text="当前：%s" % _slow_label(), icon='CHECKMARK')
+    box.label(text="位移与发射量同步缩放，粒子不会堆积", icon='BLANK1')
     box.label(text="轨迹形状不变，只是整体变慢；改完要清缓存", icon='BLANK1')
 
 
@@ -2719,6 +2772,7 @@ def register():
     except Exception as ex:
         log("socket 校验跳过:", ex)
     try:
+        ensure_emit_scale()
         bpy.app.driver_namespace[TIMER_NS] = TIMER_VER
         if _on_load not in bpy.app.handlers.load_post:
             bpy.app.handlers.load_post.append(_on_load)

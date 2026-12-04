@@ -550,6 +550,75 @@ def run():
     if not check("14 次绘制无异常", bad == 0):
         fails.append("draw")
 
+    # 8.5 页面归属回归：断言每个页面画的是自己那组参数。
+    # v2.5.5 往 GROUPS 末尾追加「力场」后，_page_region 的 GROUPS[-1] 指到了力场，
+    # 显示区域页的杀死强度/噪波被顶掉（v2.5.7 修）。这里直接抓 prop() 的 text。
+    log("=== 8.5 页面归属回归 ===")
+
+    class _R:
+        def __init__(self, sink):
+            self.sink = sink
+
+        def __getattr__(self, k):
+            if k == "prop":
+                def _prop(*a, **kw):
+                    self.sink.append(str(kw.get("text", "")))
+                    return _R(self.sink)
+                return _prop
+            return lambda *a, **kw: _R(self.sink)
+
+        def split(self, factor=0.5, align=False):
+            return _R(self.sink)
+
+        def box(self):
+            return _R(self.sink)
+
+        def column(self, align=False):
+            return _R(self.sink)
+
+        def row(self, align=True):
+            return _R(self.sink)
+
+        def progress(self, **kw):
+            return None
+
+        def operator(self, *a, **kw):
+            return _R(self.sink)
+
+        def menu(self, *a, **kw):
+            return _R(self.sink)
+
+    class _DR:
+        def __init__(self, sink):
+            self.layout = _R(sink)
+
+    def _page_texts(ob_name):
+        sink = []
+        bpy.context.view_layer.objects.active = bpy.data.objects[ob_name]
+        try:
+            bpy.types.CPC_PT_params.draw(_DR(sink), bpy.context)
+        except Exception as ex:
+            log("    draw 异常 %s: %s" % (ob_name, ex))
+            sink.append("__EXCEPTION__")
+        return sink
+
+    region_txt = _page_texts(m.REGION)
+    dir_txt = _page_texts(m.DIRECTION)
+    log("    显示区域页: %s" % region_txt)
+    log("    发射方向页: %s" % dir_txt)
+    for label in ("杀死强度", "向内收", "噪波强度", "噪波缩放"):
+        if not check("显示区域页含「%s」" % label, label in region_txt):
+            fails.append("ui_region")
+    for label in ("风力", "风力范围", "径向力", "径向范围"):
+        if not check("发射方向页含「%s」" % label, label in dir_txt):
+            fails.append("ui_dir")
+    if not check("显示区域页不混入力场参数",
+                 not any(x in region_txt for x in ("风力", "径向力"))):
+        fails.append("ui_leak")
+    if not check("发射方向页不混入边界参数",
+                 not any(x in dir_txt for x in ("杀死强度", "噪波强度"))):
+        fails.append("ui_leak2")
+
     log("=== 9. 清理 ===")
     try:
         m.clear_cache()

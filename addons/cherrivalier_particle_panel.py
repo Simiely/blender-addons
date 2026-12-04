@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 6),
+    "version": (2, 5, 7),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -71,6 +71,14 @@ RANGE_WIND_NAME = "CTRL_风力范围"
 RANGE_RADIAL_NAME = "CTRL_径向范围"
 RANGE_NAMES = (RANGE_WIND_NAME, RANGE_RADIAL_NAME)
 
+# 各页要画的参数表。面板页**按名字引用这两个常量**，别写 GROUPS[-1] 之类的下标 ——
+# v2.5.5 往 GROUPS 末尾追加「力场」组后，_page_region 的 GROUPS[-1] 就指到了力场，
+# 显示区域页的杀死强度/噪波被顶掉（v2.5.7 修）。加组/调顺序都不会再影响页面。
+BOUNDARY_ITEMS = [("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
+                  ("边界_噪波强度", "噪波强度"), ("边界_噪波缩放", "噪波缩放")]
+FORCE_ITEMS = [(WIND_KEY, "风力"), (WIND_RANGE_KEY, "风力范围"),
+               (RADIAL_KEY, "径向力"), (RADIAL_RANGE_KEY, "径向范围")]
+
 GROUPS = [
     ("形状", [("形状_密度", "密度"), ("形状_生命周期", "生命周期"),
               ("形状_随机种子", "随机种子")]),
@@ -78,10 +86,8 @@ GROUPS = [
     ("运动", [("运动_初速度", "初速度"), ("运动_随机初速度", "随机初速度")]),
     ("阻尼", [("运动_空气阻力", "空气阻力")]),
     ("时间", [("时间_起始帧", "起始帧"), ("时间_结束帧", "结束帧")]),
-    ("边界", [("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
-              ("边界_噪波强度", "噪波强度"), ("边界_噪波缩放", "噪波缩放")]),
-    ("力场", [(WIND_KEY, "风力"), (WIND_RANGE_KEY, "风力范围"),
-              (RADIAL_KEY, "径向力"), (RADIAL_RANGE_KEY, "径向范围")]),
+    ("边界", BOUNDARY_ITEMS),
+    ("力场", FORCE_ITEMS),
 ]
 
 # 参数表是唯一来源：面板显示和缓存签名都从这里推导
@@ -3328,7 +3334,7 @@ def _page_region(layout, ob, c):
     box.prop(ob, "location", text="位置")
     box = layout.box()
     box.label(text="边界")
-    _draw_params(box.column(align=True), c, GROUPS[-1][1])
+    _draw_params(box.column(align=True), c, BOUNDARY_ITEMS)
     layout.label(text="杀死强度只管区域外；区内粒子靠「向内收」多杀", icon='INFO')
     box = layout.box()
     box.label(text="噪波边界")
@@ -3348,7 +3354,7 @@ def _page_direction(layout, ob, c):
                  [("运动_初速度", "初速度"), ("运动_随机初速度", "随机初速度")])
     box = layout.box()
     box.label(text="力场（让轨迹弯成弧线）")
-    _draw_params(box.column(align=True), c, GROUPS[-1][1])
+    _draw_params(box.column(align=True), c, FORCE_ITEMS)
     box.label(text="中心 = 本物体位置；风向 = 本物体旋转的 +Z", icon='INFO')
     box.label(text="风力与初速度同向时只变速不成弧，转一下「旋转」即可", icon='BLANK1')
     box.label(text="径向力：正=推离、负=吸引，天然会弯。范围内越远越弱", icon='BLANK1')

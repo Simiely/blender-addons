@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 7),
+    "version": (2, 5, 8),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -20,6 +20,14 @@ bl_info = {
 #   ⑤ 操作符 只做包装，不写业务逻辑
 #   ⑥ 面板   只读状态层 + 渲染，禁止任何 IO（os / frame_set / bpy.ops）
 #   ⑦ 注册   类列表、定时器、启动校验
+#
+# 引用规则（v2.5.7 起强制，有 tests/test_guards.py 挡着）：
+#   · 页面取参数**只准引用具名常量**（BOUNDARY_ITEMS / FORCE_ITEMS …），
+#     禁止 GROUPS[i] / GROUPS[-1] 之类的位置下标 —— 往列表里加一组就会静默顶掉别的页面
+#   · 「设 UI 元数据 / 挂属性驱动 / 幂等连线」只准走
+#     _set_prop_ui / _add_prop_driver / _relink，不准再手抄 driver_add 样板
+#   · 旧工程迁移只准挂在 ensure_migrations() 一个入口，别往 ensure_* 里互相调
+#   · 面板层零 IO、生成区勿手改（重跑 tools/export_nodes.py）
 # ------------------------------------------------------------------
 
 import bpy
@@ -590,6 +598,83 @@ def damp_frames():
     return 0.0 if k <= 0 else 0.7 / k
 
 
+# ---------------- 属性 / 驱动的公共骨架 ----------------
+# 这三个 helper 是「设 UI 元数据 / 挂属性驱动 / 幂等连线」的**唯一实现**。
+# 新增参数组时复用它们，别再手抄一份 —— v2.5.7 之前驱动样板抄了 4 份、
+# UI 元数据样板 3 份，改一处容易漏三处。规范见 AGENTS「驱动与属性元数据」。
+
+def _set_prop_ui(c, key, ui):
+    """幂等设自定义属性的 UI 元数据；已是目标值就跳过（定时器每 0.5 秒会调）。
+
+    ui 可含 min/max/soft_min/soft_max/step/precision/default/description。
+    快速路径只比 ui 里**出现过**的 max/precision/default 三项 ——
+    step 是 float32（0.1 存成 0.10000000149），比不齐会永不收敛。
+    """
+    if key not in c.keys():
+        c[key] = float(ui.get("default", 0.0))
+    try:
+        d = c.id_properties_ui(key).as_dict()
+        same = True
+        if "max" in ui and d.get("max") != ui["max"]:
+            same = False
+        if "precision" in ui and d.get("precision") != ui["precision"]:
+            same = False
+        if "default" in ui and abs(float(d.get("default", -1.0))
+                                   - float(ui["default"])) >= 1e-6:
+            same = False
+        if same:
+            return True
+        c.id_properties_ui(key).update(**ui)
+        return True
+    except Exception as ex:
+        log("属性 UI 元数据设置失败:", key, ex)
+        return False
+
+
+def _add_prop_driver(owner, c, prop, path, var="v", expr="v", extra=None):
+    """给 owner 的 path 挂一条 SINGLE_PROP 驱动；已有同路径驱动则跳过。
+
+    owner 可以是节点组，也可以是对象（范围球挂的是对象属性）。
+    extra: 表达式里额外引用的变量 {变量名: 控制器属性名}（如密度的 scale）。
+    幂等且**不覆盖已有驱动**，避免冲掉用户手改过的表达式。
+    """
+    try:
+        ad = owner.animation_data
+        if ad and any(fc.data_path == path for fc in ad.drivers):
+            return True
+        fc = owner.driver_add(path)
+        d = fc.driver
+        d.type = 'SCRIPTED'
+        while len(d.variables):
+            d.variables.remove(d.variables[0])
+        v = d.variables.new()
+        v.name = var
+        v.type = 'SINGLE_PROP'
+        v.targets[0].id = c
+        v.targets[0].data_path = '["%s"]' % prop
+        for name, eprop in (extra or {}).items():
+            if name == var or name not in expr:
+                continue
+            ev = d.variables.new()
+            ev.name = name
+            ev.type = 'SINGLE_PROP'
+            ev.targets[0].id = c
+            ev.targets[0].data_path = '["%s"]' % eprop
+        d.expression = expr
+        return True
+    except Exception as ex:
+        log("驱动创建失败:", path, ex)
+        return False
+
+
+def _relink(ng, a, ai, b, bi):
+    """单输入 socket 的幂等连线：先摘掉旧线再接，避免重复线 / 残留旧路径。"""
+    inp = b.inputs[bi]
+    for l in list(inp.links):
+        ng.links.remove(l)
+    ng.links.new(a.outputs[ai], inp)
+
+
 def ensure_damping_param():
     """初始化阻尼参数：建属性、设范围、清掉历史驱动（现由 apply_damping 直接写）"""
     c, ng = ctrl(), node_group()
@@ -599,12 +684,9 @@ def ensure_damping_param():
         return False
     if DAMP_KEY not in c.keys():
         c[DAMP_KEY] = 0.0
-    try:
-        c.id_properties_ui(DAMP_KEY).update(
-            min=0.0, max=100.0, soft_min=0.0, soft_max=100.0,
-            description="空气阻力：0=匀速不衰减，10≈240帧减速，100≈极快刹停")
-    except Exception as ex:
-        log("阻尼属性范围设置失败:", ex)
+    _set_prop_ui(c, DAMP_KEY, {
+        "min": 0.0, "max": 100.0, "soft_min": 0.0, "soft_max": 100.0,
+        "description": "空气阻力：0=匀速不衰减，10≈240帧减速，100≈极快刹停"})
     ad = ng.animation_data
     if ad:
         for fc in list(ad.drivers):
@@ -638,24 +720,11 @@ def time_scale():
 
 
 def ensure_scale_ui():
-    """旧工程迁移：给速度系数补自定义属性 UI 元数据（滑块能拖、手输不被夹）。
-
-    幂等：元数据已是目标值就直接返回。定时器每 0.5 秒调一次，只做一次 dict 比较。
-    """
+    """旧工程迁移：给速度系数补自定义属性 UI 元数据（滑块能拖、手输不被夹）。"""
     c = ctrl()
-    if not c or SCALE_KEY not in c.keys():
+    if not c:
         return False
-    try:
-        d = c.id_properties_ui(SCALE_KEY).as_dict()
-        if (d.get("soft_max") == SCALE_UI["soft_max"]
-                and d.get("precision") == SCALE_UI["precision"]
-                and abs(float(d.get("default", 0.0)) - SCALE_UI["default"]) < 1e-6):
-            return True
-        c.id_properties_ui(SCALE_KEY).update(**SCALE_UI)
-        return True
-    except Exception as ex:
-        log("速度系数 UI 元数据设置失败:", ex)
-        return False
+    return _set_prop_ui(c, SCALE_KEY, SCALE_UI)
 
 
 def ensure_emit_scale():
@@ -663,19 +732,8 @@ def ensure_emit_scale():
 
     幂等：变量已在就直接返回。纯内存检查，定时器每 0.5 秒调一次没有开销。
     这样旧工程不用重建系统、不用手改驱动，加载新插件后自动获得 v2.5.0 行为。
-    v2.5.1 起顺带补速度系数滑块的 UI 元数据（同一个迁移入口，覆盖所有调用点）。
-    v2.5.4 起再补「边界内收 + 噪波」链路：定时器 / load_post / register 都走这里，
-    旧工程只要加载新插件就自动迁移，不用重建系统、也不会丢已调好的参数。
+    **只做这一件事**：其他迁移请挂到 ensure_migrations()，别塞进这里。
     """
-    ensure_scale_ui()
-    try:
-        ensure_boundary_noise()
-    except Exception as ex:
-        log("边界内收/噪波迁移失败:", ex)
-    try:
-        ensure_force_field()
-    except Exception as ex:
-        log("力场迁移失败:", ex)
     ng = node_group()
     c = ctrl()
     if not ng or not c or not ng.animation_data:
@@ -699,7 +757,24 @@ def ensure_emit_scale():
     return False
 
 
-def _bnd_link(ng, a, ai, b, bi):
+def ensure_migrations():
+    """旧工程迁移的**唯一总入口**。幂等；定时器 / load_post / register / build_system 都走这里。
+
+    新增迁移时**只在这里加一行**，别往别的函数里塞。
+    历史教训：v2.5.1~v2.5.5 把新迁移一个个塞进 ensure_emit_scale()，结果它名不副实
+    （名字是"发射缩放"，实际当总入口用），读代码的人不知道该往哪挂，
+    加参数组时就容易漏掉覆盖 —— v2.5.7 的页面错位正是这种"顺手塞"的连带后果。
+    """
+    for fn in (ensure_damping_param, ensure_scale_ui, ensure_emit_scale,
+               ensure_boundary_noise, ensure_force_field):
+        try:
+            fn()
+        except Exception as ex:
+            log("迁移失败:", fn.__name__, ex)
+    return True
+
+
+def _relink(ng, a, ai, b, bi):
     """单输入 socket 的幂等连线：先摘掉旧线再接，避免重复线 / 残留旧路径。"""
     inp = b.inputs[bi]
     for l in list(inp.links):
@@ -726,16 +801,7 @@ def ensure_boundary_noise():
 
     # ① 属性 + UI 元数据：只补缺失，不覆盖用户已经调过的值
     for key, ui in BOUNDARY_UI.items():
-        if key not in c.keys():
-            c[key] = float(ui["default"])
-        try:
-            d = c.id_properties_ui(key).as_dict()
-            if (d.get("max") == ui["max"] and d.get("precision") == ui["precision"]
-                    and abs(float(d.get("default", -1.0)) - ui["default"]) < 1e-6):
-                continue
-            c.id_properties_ui(key).update(**ui)
-        except Exception as ex:
-            log("边界参数 UI 设置失败:", key, ex)
+        _set_prop_ui(c, key, ui)
 
     # ② 快速路径：结构完整就直接返回
     ad = ng.animation_data
@@ -778,36 +844,20 @@ def ensure_boundary_noise():
     boundary = math_node("边界距离", 'ADD', (1980.0, -1450.0))
 
     # ④ 连线：噪波 → 归一化 → 加权 → 内收 → 乘杀死距离 → 加到外部距离
-    _bnd_link(ng, pos, 0, noise, 0)
-    _bnd_link(ng, noise, 0, widen, 0)
-    _bnd_link(ng, widen, 0, center, 0)
-    _bnd_link(ng, center, 0, weight, 0)
-    _bnd_link(ng, weight, 0, inward, 0)
-    _bnd_link(ng, inward, 0, dist, 0)
-    _bnd_link(ng, kill, 0, dist, 1)
-    _bnd_link(ng, ext, 0, boundary, 0)
-    _bnd_link(ng, dist, 0, boundary, 1)
-    _bnd_link(ng, boundary, 0, fade, 0)
+    _relink(ng, pos, 0, noise, 0)
+    _relink(ng, noise, 0, widen, 0)
+    _relink(ng, widen, 0, center, 0)
+    _relink(ng, center, 0, weight, 0)
+    _relink(ng, weight, 0, inward, 0)
+    _relink(ng, inward, 0, dist, 0)
+    _relink(ng, kill, 0, dist, 1)
+    _relink(ng, ext, 0, boundary, 0)
+    _relink(ng, dist, 0, boundary, 1)
+    _relink(ng, boundary, 0, fade, 0)
 
     # ⑤ 补驱动（已存在的跳过，避免覆盖用户改过的表达式）
     for prop, path, var, expr in BOUNDARY_DRIVER_SPECS:
-        if path in paths:
-            continue
-        try:
-            fc = ng.driver_add(path)
-            d = fc.driver
-            d.type = 'SCRIPTED'
-            while len(d.variables):
-                d.variables.remove(d.variables[0])
-            v = d.variables.new()
-            v.name = var
-            v.type = 'SINGLE_PROP'
-            v.targets[0].id = c
-            v.targets[0].data_path = '["%s"]' % prop
-            d.expression = expr
-            paths.add(path)
-        except Exception as ex:
-            log("边界驱动创建失败:", path, ex)
+        _add_prop_driver(ng, c, prop, path, var, expr)
     try:
         c.update_tag(refresh={'DATA'})
         ng.update_tag()
@@ -866,25 +916,8 @@ def _ensure_range_balls():
 def _install_range_ball_drivers(c, balls):
     """给范围球挂 empty_display_size 驱动（半径 = 对应范围参数）"""
     for ob, prop in zip(balls, (WIND_RANGE_KEY, RADIAL_RANGE_KEY)):
-        if ob is None:
-            continue
-        try:
-            ad = ob.animation_data
-            if ad and any('empty_display_size' in f.data_path for f in ad.drivers):
-                continue
-            fc = ob.driver_add('empty_display_size')
-            d = fc.driver
-            d.type = 'SCRIPTED'
-            while len(d.variables):
-                d.variables.remove(d.variables[0])
-            v = d.variables.new()
-            v.name = 'v'
-            v.type = 'SINGLE_PROP'
-            v.targets[0].id = c
-            v.targets[0].data_path = '["%s"]' % prop
-            d.expression = 'v'
-        except Exception as ex:
-            log("范围球驱动创建失败:", ob.name, ex)
+        if ob is not None:
+            _add_prop_driver(ob, c, prop, "empty_display_size")
 
 
 def ensure_force_field():
@@ -911,16 +944,7 @@ def ensure_force_field():
 
     # ① 属性 + UI 元数据：只补缺失，不覆盖用户已经调过的值
     for key, ui in FORCE_UI.items():
-        if key not in c.keys():
-            c[key] = float(ui["default"])
-        try:
-            d = c.id_properties_ui(key).as_dict()
-            if (d.get("max") == ui["max"] and d.get("precision") == ui["precision"]
-                    and abs(float(d.get("default", -1.0)) - ui["default"]) < 1e-6):
-                continue
-            c.id_properties_ui(key).update(**ui)
-        except Exception as ex:
-            log("力场参数 UI 设置失败:", key, ex)
+        _set_prop_ui(c, key, ui)
 
     # ② 影响范围可视化球 + 半径驱动。必须放在快速路径之前 ——
     # 否则「节点齐全但球没建」的老工程会一直走快速路径，球永远出不来。
@@ -993,42 +1017,26 @@ def ensure_force_field():
     total = vec("力合成", 'ADD', (1980.0, -2000.0))
 
     # ⑤ 连线：距离 → 两路衰减；方向 → 两路力；合成后喂「加速度矢量（累积）」
-    _bnd_link(ng, oi, 2, wind_dir, 1)
-    _bnd_link(ng, pos, 0, offset, 0)
-    _bnd_link(ng, oi, 1, offset, 1)
-    _bnd_link(ng, offset, 0, dist, 0)
-    _bnd_link(ng, dist, 1, wind_fade, 0)
-    _bnd_link(ng, dist, 1, rad_fade, 0)
-    _bnd_link(ng, offset, 0, unit, 0)
-    _bnd_link(ng, wind_fade, 0, wind_amp, 1)
-    _bnd_link(ng, wind_dir, 0, wind, 0)
-    _bnd_link(ng, wind_amp, 0, wind, 3)
-    _bnd_link(ng, rad_fade, 0, rad_amp, 1)
-    _bnd_link(ng, unit, 0, rad, 0)
-    _bnd_link(ng, rad_amp, 0, rad, 3)
-    _bnd_link(ng, wind, 0, total, 0)
-    _bnd_link(ng, rad, 0, total, 1)
-    _bnd_link(ng, total, 0, grp, acc_idx)
+    _relink(ng, oi, 2, wind_dir, 1)
+    _relink(ng, pos, 0, offset, 0)
+    _relink(ng, oi, 1, offset, 1)
+    _relink(ng, offset, 0, dist, 0)
+    _relink(ng, dist, 1, wind_fade, 0)
+    _relink(ng, dist, 1, rad_fade, 0)
+    _relink(ng, offset, 0, unit, 0)
+    _relink(ng, wind_fade, 0, wind_amp, 1)
+    _relink(ng, wind_dir, 0, wind, 0)
+    _relink(ng, wind_amp, 0, wind, 3)
+    _relink(ng, rad_fade, 0, rad_amp, 1)
+    _relink(ng, unit, 0, rad, 0)
+    _relink(ng, rad_amp, 0, rad, 3)
+    _relink(ng, wind, 0, total, 0)
+    _relink(ng, rad, 0, total, 1)
+    _relink(ng, total, 0, grp, acc_idx)
 
     # ⑥ 补驱动（已存在的跳过，避免覆盖用户改过的表达式）
     for prop, path, var, expr in FORCE_DRIVER_SPECS:
-        if path in paths:
-            continue
-        try:
-            fc = ng.driver_add(path)
-            d = fc.driver
-            d.type = 'SCRIPTED'
-            while len(d.variables):
-                d.variables.remove(d.variables[0])
-            v = d.variables.new()
-            v.name = var
-            v.type = 'SINGLE_PROP'
-            v.targets[0].id = c
-            v.targets[0].data_path = '["%s"]' % prop
-            d.expression = expr
-            paths.add(path)
-        except Exception as ex:
-            log("力场驱动创建失败:", path, ex)
+        _add_prop_driver(ng, c, prop, path, var, expr)
     try:
         c.update_tag(refresh={'DATA'})
         ng.update_tag()
@@ -1099,9 +1107,9 @@ def _on_load(*args):
     except Exception as ex:
         log("恢复定时器版本号失败:", ex)
     try:
-        ensure_emit_scale()
+        ensure_migrations()
     except Exception as ex:
-        log("密度驱动迁移失败:", ex)
+        log("迁移失败:", ex)
 
 
 def _damp_auto():
@@ -1109,7 +1117,7 @@ def _damp_auto():
         # 版本号对不上说明是旧插件留下的定时器，返回 None 让它自己注销
         if bpy.app.driver_namespace.get(TIMER_NS) != TIMER_VER:
             return None
-        ensure_emit_scale()
+        ensure_migrations()
         if _busy["flag"]:
             return 0.5
         c = ctrl()
@@ -2630,6 +2638,7 @@ def install_drivers(c, ng):
     """按 DRIVER_SPECS 建全部属性驱动，返回成功条数
 
     spec 可以是 4 元组（驱动挂在传入的 ng 上）或 5 元组（第 5 项指定目标组名）。
+    变量构造统一走 _add_prop_driver，这里只负责挑目标组。
     """
     n = 0
     for spec in DRIVER_SPECS:
@@ -2637,29 +2646,9 @@ def install_drivers(c, ng):
         target = ng
         if len(spec) > 4:
             target = bpy.data.node_groups.get(spec[4]) or ng
-        try:
-            fc = target.driver_add(path)
-            d = fc.driver
-            d.type = 'SCRIPTED'
-            while len(d.variables):
-                d.variables.remove(d.variables[0])
-            v = d.variables.new()
-            v.name = var
-            v.type = 'SINGLE_PROP'
-            v.targets[0].id = c
-            v.targets[0].data_path = '["%s"]' % prop
-            # 表达式里引用的附加变量（如密度驱动里的 scale）一并注入
-            for extra_name, extra_prop in EXTRA_DRIVER_VARS.items():
-                if extra_name in expr and extra_name != var:
-                    ev = d.variables.new()
-                    ev.name = extra_name
-                    ev.type = 'SINGLE_PROP'
-                    ev.targets[0].id = c
-                    ev.targets[0].data_path = '["%s"]' % extra_prop
-            d.expression = expr
+        if _add_prop_driver(target, c, prop, path, var, expr,
+                            extra=EXTRA_DRIVER_VARS):
             n += 1
-        except Exception as ex:
-            log("驱动创建失败:", path, ex)
     return n
 
 
@@ -2787,16 +2776,13 @@ def build_system():
         except Exception as ex:
             log("缩放系数默认值设置失败:", ex)
     try:
-        ensure_damping_param()
+        ensure_migrations()   # 新工程也要补属性 UI 元数据 / 范围球 / 驱动
+    except Exception as ex:
+        log("迁移失败:", ex)
+    try:
         apply_damping()
     except Exception as ex:
         log("阻尼初始化失败:", ex)
-    try:
-        ensure_scale_ui()
-        ensure_boundary_noise()  # 新工程也要给三个边界参数写 UI 元数据
-        ensure_force_field()     # 同理，四个力场参数
-    except Exception as ex:
-        log("速度系数 UI 初始化失败:", ex)
     try:
         bpy.context.view_layer.objects.active = ctrl_ob
     except Exception:
@@ -3488,16 +3474,12 @@ def register():
         except ValueError:
             pass
     try:
-        ensure_damping_param()
-    except Exception as ex:
-        log("阻尼参数初始化失败:", ex)
-    try:
         for p in check_sockets():
             log("!! socket 校验:", p)
     except Exception as ex:
         log("socket 校验跳过:", ex)
     try:
-        ensure_emit_scale()
+        ensure_migrations()
         bpy.app.driver_namespace[TIMER_NS] = TIMER_VER
         if _on_load not in bpy.app.handlers.load_post:
             bpy.app.handlers.load_post.append(_on_load)

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 5),
+    "version": (2, 5, 6),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -63,6 +63,13 @@ FORCE_KEYS = (WIND_KEY, WIND_RANGE_KEY, RADIAL_KEY, RADIAL_RANGE_KEY)
 FORCE_NODES = ("风向", "风衰减", "风力幅度", "风力",
                "力径向", "力距离", "径向单位", "径向衰减", "径向幅度", "径向力",
                "力合成")
+
+# 影响范围可视化：两个线框球空物体，半径由 driver 跟随「风力范围 / 径向范围」。
+# 用 Empty 而不是网格 —— 空物体不进渲染，只在视口里提示作用边界。
+# 挂在 CTRL_发射方向 下面，力场中心移到哪球就跟到哪。
+RANGE_WIND_NAME = "CTRL_风力范围"
+RANGE_RADIAL_NAME = "CTRL_径向范围"
+RANGE_NAMES = (RANGE_WIND_NAME, RANGE_RADIAL_NAME)
 
 GROUPS = [
     ("形状", [("形状_密度", "密度"), ("形状_生命周期", "生命周期"),
@@ -804,6 +811,76 @@ def ensure_boundary_noise():
     return True
 
 
+def _ensure_range_balls():
+    """建/挂两个「影响范围」可视化球（Empty，线框球），返回 (风球, 径向球)。
+
+    空物体不进渲染，只在视口里提示作用边界；半径由 driver 跟随范围参数。
+    父级挂在 CTRL_发射方向 上 ⇒ 力场中心移到哪，球就跟到哪。
+    幂等：已存在就只补挂载关系，不重复建。
+    """
+    parent = bpy.data.objects.get(DIRECTION)
+    c = coll()
+    out = []
+    for name, kind in ((RANGE_WIND_NAME, 'RANGE_WIND'),
+                       (RANGE_RADIAL_NAME, 'RANGE_RADIAL')):
+        ob = bpy.data.objects.get(name)
+        if ob is None:
+            ok, msg = add_control(kind, name=name)
+            if not ok:
+                log("范围球创建失败:", msg)
+                out.append(None)
+                continue
+            ob = bpy.data.objects.get(name)
+        if ob is None:
+            out.append(None)
+            continue
+        if c is not None:
+            for col in list(ob.users_collection):
+                try:
+                    col.objects.unlink(ob)
+                except RuntimeError:
+                    pass
+            try:
+                c.objects.link(ob)
+            except RuntimeError:
+                pass
+        try:
+            ob.hide_set(False)
+        except RuntimeError:
+            pass
+        if parent is not None and ob.parent is not parent:
+            # 新建对象的 matrix_parent_inverse 是单位阵 ⇒ 直接落在父级原点
+            ob.parent = parent
+            ob.location = (0.0, 0.0, 0.0)
+            ob.rotation_euler = (0.0, 0.0, 0.0)
+        out.append(ob)
+    return out
+
+
+def _install_range_ball_drivers(c, balls):
+    """给范围球挂 empty_display_size 驱动（半径 = 对应范围参数）"""
+    for ob, prop in zip(balls, (WIND_RANGE_KEY, RADIAL_RANGE_KEY)):
+        if ob is None:
+            continue
+        try:
+            ad = ob.animation_data
+            if ad and any('empty_display_size' in f.data_path for f in ad.drivers):
+                continue
+            fc = ob.driver_add('empty_display_size')
+            d = fc.driver
+            d.type = 'SCRIPTED'
+            while len(d.variables):
+                d.variables.remove(d.variables[0])
+            v = d.variables.new()
+            v.name = 'v'
+            v.type = 'SINGLE_PROP'
+            v.targets[0].id = c
+            v.targets[0].data_path = '["%s"]' % prop
+            d.expression = 'v'
+        except Exception as ex:
+            log("范围球驱动创建失败:", ob.name, ex)
+
+
 def ensure_force_field():
     """旧工程迁移：补「风力 + 径向力」力场的 11 个节点、16 条连线、4 个属性和驱动。
 
@@ -839,7 +916,12 @@ def ensure_force_field():
         except Exception as ex:
             log("力场参数 UI 设置失败:", key, ex)
 
-    # ② 快速路径
+    # ② 影响范围可视化球 + 半径驱动。必须放在快速路径之前 ——
+    # 否则「节点齐全但球没建」的老工程会一直走快速路径，球永远出不来。
+    balls = _ensure_range_balls()
+    _install_range_ball_drivers(c, balls)
+
+    # ③ 快速路径
     ad = ng.animation_data
     paths = {fc.data_path for fc in ad.drivers} if ad else set()
     main_ok = (len(acc.links) == 1 and acc.links[0].from_node.name == "力合成")
@@ -847,7 +929,7 @@ def ensure_force_field():
             and all(s[1] in paths for s in FORCE_DRIVER_SPECS)):
         return True
 
-    # ③ 建节点（缺哪个补哪个）
+    # ④ 建节点（缺哪个补哪个）
     def vec(name, op, loc):
         n = ng.nodes.get(name)
         if n is None:
@@ -904,7 +986,7 @@ def ensure_force_field():
     rad = vec("径向力", 'SCALE', (1760.0, -2150.0))
     total = vec("力合成", 'ADD', (1980.0, -2000.0))
 
-    # ④ 连线：距离 → 两路衰减；方向 → 两路力；合成后喂「加速度矢量（累积）」
+    # ⑤ 连线：距离 → 两路衰减；方向 → 两路力；合成后喂「加速度矢量（累积）」
     _bnd_link(ng, oi, 2, wind_dir, 1)
     _bnd_link(ng, pos, 0, offset, 0)
     _bnd_link(ng, oi, 1, offset, 1)
@@ -922,7 +1004,7 @@ def ensure_force_field():
     _bnd_link(ng, rad, 0, total, 1)
     _bnd_link(ng, total, 0, grp, acc_idx)
 
-    # ⑤ 补驱动（已存在的跳过，避免覆盖用户改过的表达式）
+    # ⑥ 补驱动（已存在的跳过，避免覆盖用户改过的表达式）
     for prop, path, var, expr in FORCE_DRIVER_SPECS:
         if path in paths:
             continue
@@ -2637,6 +2719,9 @@ def build_system():
         except RuntimeError as ex:
             log("取消隐藏失败（对象不在视图层？）:", ob.name, ex)
 
+    # 力场影响范围的可视化球：挂在 CTRL_发射方向 下，半径由 driver 跟随参数
+    _ensure_range_balls()
+
     # 实例小球：代码生成 icosphere，不依赖任何资产
     ball = bpy.data.objects.get(BALL_OBJ)
     if ball is None:
@@ -2757,6 +2842,8 @@ def add_control(kind, name=None):
         'REGION': "CTRL_显示区域.新建",
         'DIRECTION': "CTRL_发射方向.新建",
         'CTRL': "CTRL_参数.新建",
+        'RANGE_WIND': RANGE_WIND_NAME,
+        'RANGE_RADIAL': RANGE_RADIAL_NAME,
     }.get(kind)
     if default_name is None:
         return False, "未知类型 %s" % kind
@@ -2778,13 +2865,16 @@ def add_control(kind, name=None):
         empty_type = 'ARROWS'
     elif kind == 'CTRL':
         empty_type = 'CUBE'
+    elif kind in ('RANGE_WIND', 'RANGE_RADIAL'):
+        empty_type = 'SPHERE'
     if c is None:
         return False, "找不到集合"
 
     ob = bpy.data.objects.new(name, data)
     if data is None:
         ob.empty_display_type = empty_type
-        ob.empty_display_size = 0.5
+        # 范围球的半径由 driver 跟随参数；这里先给默认值，驱动求值前不至于看不见
+        ob.empty_display_size = 2.0 if kind in ('RANGE_WIND', 'RANGE_RADIAL') else 0.5
     c.objects.link(ob)
     if kind == 'REGION':
         ob.scale = (1.0, 1.0, 0.25)
@@ -3263,6 +3353,22 @@ def _page_direction(layout, ob, c):
     box.label(text="风力与初速度同向时只变速不成弧，转一下「旋转」即可", icon='BLANK1')
     box.label(text="径向力：正=推离、负=吸引，天然会弯。范围内越远越弱", icon='BLANK1')
     box.label(text="默认 0/0 = 不施力，与原版一致；改完要清缓存", icon='INFO')
+    box.label(text="两个线框球就是影响范围，选中球也能直接改半径", icon='VIEWZOOM')
+
+
+def _page_force_range(layout, ob, c):
+    rkey = WIND_RANGE_KEY if ob.name == RANGE_WIND_NAME else RADIAL_RANGE_KEY
+    title = "风力" if ob.name == RANGE_WIND_NAME else "径向力"
+    layout.label(text="影响范围：%s" % ob.name, icon='SPHERECURVE')
+    box = layout.box()
+    box.label(text="这是「%s」的作用边界，只用于显示" % title)
+    _draw_params(box.column(align=True), c, [(rkey, "半径")])
+    box.label(text="半径 = 从中心到球面；SMOOTHSTEP 在这里归零", icon='INFO')
+    box.label(text="球挂在 %s 下面，中心移到哪球跟到哪" % DIRECTION, icon='BLANK1')
+    box.label(text="空物体不进渲染，只在视口提示", icon='BLANK1')
+    box = layout.box()
+    box.label(text="要调力的大小与方向")
+    box.label(text="请选中 %s → 「力场」" % DIRECTION, icon='INFO')
 
 
 def _page_carrier(layout, ob, c):
@@ -3334,7 +3440,7 @@ class CPC_PT_params(bpy.types.Panel):
             return
         name = ob.name
         c = ctrl()
-        known = (CTRL_NAME, EMITTER, REGION, DIRECTION, CARRIER_NAME)
+        known = (CTRL_NAME, EMITTER, REGION, DIRECTION, CARRIER_NAME) + RANGE_NAMES
         if name in known and c is None:
             layout.label(text="找不到 %s" % CTRL_NAME, icon='ERROR')
             return
@@ -3346,6 +3452,8 @@ class CPC_PT_params(bpy.types.Panel):
             _page_region(layout, ob, c)
         elif name == DIRECTION:
             _page_direction(layout, ob, c)
+        elif name in RANGE_NAMES:
+            _page_force_range(layout, ob, c)
         elif name == CARRIER_NAME:
             _page_carrier(layout, ob, c)
         else:

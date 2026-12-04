@@ -64,8 +64,11 @@ def run():
         fails.append("build")
         return fails
     created = [o.name for o in bpy.data.objects if o.name.startswith(("CTRL_", "CoreFX_", "GEO_"))]
-    if not check("创建 6 个对象", len(created) == 6, created):
+    if not check("创建 8 个对象", len(created) == 8, created):
         fails.append("objects")
+    if not check("含两个范围可视化球",
+                 m.RANGE_WIND_NAME in created and m.RANGE_RADIAL_NAME in created):
+        fails.append("range_balls")
     if not check("无 .001 重名", not [n for n in created if ".001" in n]):
         fails.append("dup")
     if not check("4 个节点组", len(bpy.data.node_groups) == 4,
@@ -395,10 +398,45 @@ def run():
         got = ng.nodes[node].inputs[idx].default_value
         if not check(label, abs(got - expect) < 1e-4, got):
             fails.append("force_driver_value")
+
+    # 影响范围可视化：两个线框球，半径跟随范围参数
+    pdir = bpy.data.objects[m.DIRECTION]
+    for bname, rkey in ((m.RANGE_WIND_NAME, m.WIND_RANGE_KEY),
+                        (m.RANGE_RADIAL_NAME, m.RADIAL_RANGE_KEY)):
+        b = bpy.data.objects.get(bname)
+        if not check("%s 存在且是球形 Empty" % bname,
+                     b is not None and b.type == 'EMPTY'
+                     and b.empty_display_type == 'SPHERE', b and b.empty_display_type):
+            fails.append("range_ball")
+            continue
+        if not check("%s 挂在 %s 下" % (bname, m.DIRECTION), b.parent is pdir,
+                     b.parent.name if b.parent else None):
+            fails.append("range_parent")
+        d = None
+        if b.animation_data:
+            for f in b.animation_data.drivers:
+                if 'empty_display_size' in f.data_path:
+                    d = f.driver
+        okd = bool(d and d.expression.strip() == 'v' and len(d.variables) == 1
+                   and d.variables[0].targets[0].id == c
+                   and d.variables[0].targets[0].data_path == '["%s"]' % rkey)
+        if not check("%s 半径驱动到 %s" % (bname, rkey), okd,
+                     d.expression if d else "缺失"):
+            fails.append("range_driver")
+    c[m.WIND_RANGE_KEY] = 6.5
+    c.update_tag(refresh={'DATA'})
+    bpy.context.view_layer.update()
+    got = bpy.data.objects[m.RANGE_WIND_NAME].empty_display_size
+    if not check("风力范围 6.5 -> 球半径 6.5", abs(got - 6.5) < 1e-4, got):
+        fails.append("range_live")
+    c[m.WIND_RANGE_KEY] = 2.0
+    c.update_tag(refresh={'DATA'})
+
     nf, df = len(ng.nodes), len(ng.animation_data.drivers)
     m.ensure_force_field()
     if not check("力场迁移幂等",
-                 len(ng.nodes) == nf and len(ng.animation_data.drivers) == df):
+                 len(ng.nodes) == nf and len(ng.animation_data.drivers) == df
+                 and len([o for o in bpy.data.objects if o.name in m.RANGE_NAMES]) == 2):
         fails.append("force_idempotent")
 
     # 定量：风向 = 发射方向物体旋转的 +Z（默认即世界 +Z），与水平初速度垂直
@@ -501,7 +539,7 @@ def run():
         layout = _L()
 
     bad = 0
-    for nm in (m.CTRL_NAME, m.EMITTER, m.REGION, m.DIRECTION, m.CARRIER_NAME):
+    for nm in (m.CTRL_NAME, m.EMITTER, m.REGION, m.DIRECTION, m.CARRIER_NAME) + m.RANGE_NAMES:
         bpy.context.view_layer.objects.active = bpy.data.objects[nm]
         for pn in ("CPC_PT_add", "CPC_PT_params"):
             try:
@@ -509,7 +547,7 @@ def run():
             except Exception as ex:
                 bad += 1
                 log("    draw 异常 %s / %s: %s" % (nm, pn, ex))
-    if not check("10 次绘制无异常", bad == 0):
+    if not check("14 次绘制无异常", bad == 0):
         fails.append("draw")
 
     log("=== 9. 清理 ===")

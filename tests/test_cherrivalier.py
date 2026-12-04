@@ -737,6 +737,69 @@ def run():
                  not [x for x in ng.nodes if x.name.startswith(m.MD_PREFIX)]):
         fails.append("mdir_clean")
 
+    log("=== 8.7 缓存体积：不显示估算，只显示实测 ===")
+    if not check("估算函数已废弃（恒 0）", m.estimate_bake_gb() == 0.0,
+                 m.estimate_bake_gb()):
+        fails.append("est_dead")
+    for n, want in ((0, "0 B"), (512, "512 B"), (2048, "2 KB"),
+                    (5 * 1024 ** 2, "5.0 MB"), (3 * 1024 ** 3 + 512 * 1024 ** 2, "3.50 GB")):
+        if not check("fmt_bytes(%d) = %s" % (n, want), m.fmt_bytes(n) == want,
+                     m.fmt_bytes(n)):
+            fails.append("fmt_bytes")
+    got = m.cache_size_bytes()
+    if not check("cache_size_bytes 可用且非负", got >= 0, got):
+        fails.append("cache_size")
+    # 面板文案：烘前只提示，不得再出现「≈ x.xx GB」这种估算
+    class _R3:
+        def __init__(self, sink):
+            self.sink = sink
+
+        def __getattr__(self, k):
+            if k in ("label", "prop"):
+                def _rec(*a, **kw):
+                    self.sink.append(str(kw.get("text", "")))
+                    return _R3(self.sink)
+                return _rec
+            return lambda *a, **kw: _R3(self.sink)
+
+        def split(self, factor=0.5, align=False):
+            return _R3(self.sink)
+
+        def box(self):
+            return _R3(self.sink)
+
+        def column(self, align=False):
+            return _R3(self.sink)
+
+        def row(self, align=True):
+            return _R3(self.sink)
+
+        def progress(self, **kw):
+            return None
+
+        def operator(self, *a, **kw):
+            return _R3(self.sink)
+
+        def menu(self, *a, **kw):
+            return _R3(self.sink)
+
+    class _DR3:
+        def __init__(self, sink):
+            self.layout = _R3(sink)
+
+    sink = []
+    bpy.context.view_layer.objects.active = bpy.data.objects[m.CARRIER_NAME]
+    try:
+        bpy.types.CPC_PT_params.draw(_DR3(sink), bpy.context)
+    except Exception as ex:
+        log("    draw 异常:", ex)
+    est_txt = [t for t in sink if t.startswith("≈") or "约 " in t and "GB" in t]
+    if not check("面板不再显示体积估算", not est_txt, est_txt):
+        fails.append("no_estimate")
+    if not check("烘前给出定性提示「会占较多缓存」",
+                 any("会占较多缓存" in t or "较多磁盘缓存" in t for t in sink), sink):
+        fails.append("pre_hint")
+
     log("=== 9. 清理 ===")
     try:
         m.clear_cache()

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 10),
+    "version": (2, 5, 11),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -422,14 +422,93 @@ def signature():
 
 
 def estimate_bake_gb():
-    """粗估烘焙体积。实测标定：密度 10 × 1080 帧 ≈ 1.57 GB 磁盘 / 0.61 GB .blend"""
-    c = ctrl()
+    """【已废弃，别再用】粗估烘焙体积。
+
+    历史标定（密度 10 × 1080 帧 ≈ 1.57 GB）来自早期简单场景，对多实例/多属性的
+    工程严重失真，用户反馈「缓存计算不对、大小也不对」。v2.5.11 起面板不再显示
+    估算数字，改为烘前提示「会占较多缓存」、烘后用 cache_size_bytes() 实测。
+    留着这个函数只为兼容旧调用，恒返回 0。
+    """
+    return 0.0
+
+
+def _dir_mtime(p):
     try:
-        dens = float(c.get("形状_密度", 30.0)) if c else 30.0
+        return os.path.getmtime(p)
+    except OSError:
+        return 0.0
+
+
+_size_probe = {"key": None, "val": 0}
+
+
+def cache_size_bytes():
+    """实测磁盘缓存占用（只统计每个 bake_id 的 blobs/ 与 meta/ 下的文件）。
+
+    按目录 mtime 做键缓存，绘制安全（不像整树遍历那样每帧跑）。
+    烘焙进行中直接返回上次的值，避免边写边扫。
+    """
+    mod = modifier()
+    d = cache_dir()
+    if not mod or not d or not os.path.isdir(d):
+        return 0
+    try:
+        key = tuple((b.bake_id,
+                     _dir_mtime(os.path.join(d, str(b.bake_id), "blobs")),
+                     _dir_mtime(os.path.join(d, str(b.bake_id), "meta")))
+                    for b in mod.bakes)
     except Exception:
-        dens = 30.0
-    s, e = bake_range()
-    return dens * 0.157 * max(1, e - s) / 1080.0
+        key = None
+    if key is not None and _size_probe["key"] == key:
+        return _size_probe["val"]
+    if _busy.get("flag"):
+        return _size_probe["val"]        # 烘焙中不扫
+    total = 0
+    for b in mod.bakes:
+        base = os.path.join(d, str(b.bake_id))
+        for sub in ("blobs", "meta"):
+            p = os.path.join(base, sub)
+            if not os.path.isdir(p):
+                continue
+            for root, _dirs, files in os.walk(p):
+                for f in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root, f))
+                    except OSError:
+                        pass
+    if key is not None:
+        _size_probe["key"] = key
+        _size_probe["val"] = total
+    return total
+
+
+def fmt_bytes(n):
+    """字节数 → 人类可读。实测值专用，别再显示估算。"""
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "0 B"
+    if n >= 1024.0 ** 3:
+        return "%.2f GB" % (n / 1024.0 ** 3)
+    if n >= 1024.0 ** 2:
+        return "%.1f MB" % (n / 1024.0 ** 2)
+    if n >= 1024.0:
+        return "%.0f KB" % (n / 1024.0)
+    return "%d B" % int(n)
+
+
+def blend_size_bytes():
+    """实测当前 .blend 文件体积；未保存或读不到返回 0。
+
+    状态层做的 stat，面板只读结果 —— 面板层禁止直接碰 os（test_guards 会拦）。
+    """
+    fp = bpy.data.filepath
+    if not fp:
+        return 0
+    try:
+        return os.path.getsize(fp)
+    except OSError:
+        return 0
 
 
 def baked_blocks():
@@ -3182,15 +3261,14 @@ class CPC_OT_bake(bpy.types.Operator):
         if _busy["flag"]:
             self.report({'WARNING'}, "正在烘焙中")
             return {'CANCELLED'}
-        est = estimate_bake_gb()
-        if est >= BAKECONFIRM_GB:
-            self._via_confirm = True
-            try:
-                return context.window_manager.invoke_confirm(
-                    self, event, title="烘焙体积提醒",
-                    message="按当前密度与帧数，预计占用 %.2f GB 磁盘，继续？" % est)
-            except Exception as ex:
-                log("确认弹窗不可用，直接烘焙:", ex)
+        # 不再给估算数字（历史公式对现在的场景严重失真），只做定性提示
+        self._via_confirm = True
+        try:
+            return context.window_manager.invoke_confirm(
+                self, event, title="烘焙确认",
+                message="烘焙会占用较多磁盘缓存（与粒子数、帧数相关），确定继续？")
+        except Exception as ex:
+            log("确认弹窗不可用，直接烘焙:", ex)
         return self._begin(context)
 
     def _begin(self, context):
@@ -3532,7 +3610,6 @@ def _page_force_range(layout, ob, c):
 def _page_carrier(layout, ob, c):
     layout.label(text="粒子载体：%s" % ob.name, icon='POINTCLOUD_DATA')
     _bake_alert(layout)
-    est = estimate_bake_gb()
     baked, stale = is_baked(), needs_bake()
     busy = _busy["flag"]
 
@@ -3557,7 +3634,11 @@ def _page_carrier(layout, ob, c):
     split.operator("cpc.bake", text=txt, icon=ico,
                    depress=baked and not stale)
     side = split.row(align=True)
-    side.label(text="≈ %.2f GB" % est, icon='DISK_DRIVE')
+    # 不显示估算数字（历史公式失真）：烘前只做定性提示，烘后显示实测
+    if baked:
+        side.label(text="实占 %s" % fmt_bytes(cache_size_bytes()), icon='DISK_DRIVE')
+    else:
+        side.label(text="会占较多缓存", icon='DISK_DRIVE')
     row.operator("cpc.clear_cache", text="", icon='TRASH')
 
     prog, cur, total, state = get_progress()
@@ -3575,12 +3656,22 @@ def _page_carrier(layout, ob, c):
     st = layout.box()
     if baked and not stale:
         st.label(text="已烘焙", icon='CHECKMARK')
+        st.label(text="磁盘缓存实测 %s" % fmt_bytes(cache_size_bytes()),
+                 icon='DISK_DRIVE')
+        blend_sz = blend_size_bytes()
+        if blend_sz > 0:
+            st.label(text=".blend 文件实测 %s" % fmt_bytes(blend_sz),
+                     icon='FILE_BLEND')
+        else:
+            st.label(text=".blend 尚未保存，保存后可测实际大小", icon='FILE_BLEND')
     elif baked:
         st.label(text="参数已改，缓存过期", icon='ERROR')
+        st.label(text="磁盘缓存实测 %s（旧数据，重烘会覆盖）"
+                 % fmt_bytes(cache_size_bytes()), icon='DISK_DRIVE')
     else:
         st.label(text="未烘焙（跳帧不会补算）", icon='INFO')
-    st.label(text=".blend 约 %.2f GB（缓存会打包进文件）" % (est * 0.386),
-             icon='FILE_BLEND')
+        st.label(text="烘焙会占用较多磁盘缓存（与粒子数、帧数相关）",
+                 icon='DISK_DRIVE')
     st.label(text="烘焙 = 一次算完 0→止帧，中途不省", icon='BLANK1')
 
 

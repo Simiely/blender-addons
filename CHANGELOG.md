@@ -4,6 +4,31 @@
 
 ---
 
+## cherrivalier_particle_panel v2.4.1（2026-12-04）
+
+**面板瘦身：移除「阻尼快捷」与「参数预设」两块（确认用不到），页面更短。**
+
+### 移除
+
+- **「阻尼快捷」整块**：四档按钮（关/弱/中/强）、状态显示（"已同步到节点"）、
+  「立即应用（手动）」按钮。阻尼功能本身保留 —— 参数区「阻尼」组的滑块照常可用，
+  改动由 0.8 秒去抖定时器自动写入节点并清缓存，不需要手动应用
+- **「参数预设」整块**：三槽（存 1/读 1…）、操作符与 `PRESET_KEYS`/`PRESET_SLOTS` 常量
+- 对应操作符 `cpc.set_damp` / `cpc.apply_damp` / `cpc.preset_save` / `cpc.preset_load`
+  从 `_CLASSES` 移除（不留死代码）；`import json` 与 `DAMP_PRESETS` 一并清掉
+- `cpc.set_time_scale` 的 `bl_description` 还停留在 v2.3.0 的 fps 文案，顺手更正
+
+### 顺带修复（测试基建，值得记录）
+
+- 回归测试此前**依赖"用户偏好里恰好启用了插件"**才拿得到 `bpy.ops.cpc.*` ——
+  `--factory-startup` 下插件不自动启用，操作符根本没注册，测试直接炸
+  `could not be found`。import 模块 ≠ 注册操作符（模块顶层不注册，注册只发生在
+  `register()`）。现在测试开头显式 `m.register()`（register 本身幂等），
+  任何干净环境都能跑
+- 无头回归 19 项全过（删掉 4 项预设断言）
+
+---
+
 ## cherrivalier_particle_panel v2.4.0（2026-12-04）
 
 **「整体放慢」换成真方案：SCALE 节点直接缩放每帧位移，任意倍率，不再有 1.9x 上限。**

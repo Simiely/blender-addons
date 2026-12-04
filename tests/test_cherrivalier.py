@@ -8,7 +8,7 @@
 
 覆盖
 ----
-初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼 → 预设
+初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼
 → 发射模式 → 布局 → 跑帧求值 → 收尾清理
 
 注意
@@ -40,6 +40,9 @@ def check(name, cond, extra=""):
 def run():
     import addon_utils
     import cherrivalier_particle_panel as m
+
+    # 显式注册：不依赖"用户偏好里恰好启用了插件"（--factory-startup 下不会自动启用）
+    m.register()
 
     fails = []
 
@@ -107,19 +110,7 @@ def run():
     c["运动_空气阻力"] = 0.0
     m.apply_damping()
 
-    log("=== 6. 参数预设 ===")
-    c["形状_密度"] = 500.0
-    if not check("保存预设", "FINISHED" in bpy.ops.cpc.preset_save(slot="1")):
-        fails.append("preset_save")
-    c["形状_密度"] = 999.0
-    if not check("读取预设", "FINISHED" in bpy.ops.cpc.preset_load(slot="1")):
-        fails.append("preset_load")
-    if not check("密度回到 500", abs(c["形状_密度"] - 500.0) < 1e-4, c["形状_密度"]):
-        fails.append("preset_value")
-    if not check("空槽被拒", "CANCELLED" in bpy.ops.cpc.preset_load(slot="3")):
-        fails.append("preset_empty")
-
-    log("=== 7. 发射模式 / 布局 ===")
+    log("=== 6. 发射模式 / 布局 ===")
     em = m.socket_of(m.EMIT_SOCKET)
     vol = m.socket_of(m.VOL_SOCKET)
     if check("体积发射写入", "FINISHED" in bpy.ops.cpc.set_emit_mode(mode="VOLUME")):
@@ -134,7 +125,7 @@ def run():
                  and "FINISHED" in bpy.ops.cpc.set_layout(two_col=True)):
         fails.append("layout")
 
-    log("=== 8. 求值 ===")
+    log("=== 7. 求值 ===")
     sc = bpy.context.scene
     sc.frame_set(0)
     bpy.context.view_layer.update()
@@ -149,7 +140,7 @@ def run():
     if not check("30 帧有粒子", n > 10000, n):
         fails.append("eval")
 
-    log("=== 9. 面板绘制（假 layout 冒烟）===")
+    log("=== 8. 面板绘制（假 layout 冒烟）===")
     class _Op:
         name = ""
         kind = ""
@@ -198,7 +189,7 @@ def run():
     if not check("10 次绘制无异常", bad == 0):
         fails.append("draw")
 
-    log("=== 10. 清理 ===")
+    log("=== 9. 清理 ===")
     try:
         m.clear_cache()
         check("清缓存", True)

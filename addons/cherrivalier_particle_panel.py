@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 4, 0),
+    "version": (2, 4, 1),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
@@ -22,7 +22,6 @@ bl_info = {
 # ------------------------------------------------------------------
 
 import bpy
-import json
 import os
 import time
 from bpy.props import StringProperty, FloatProperty, BoolProperty
@@ -72,11 +71,6 @@ EXPECTED_SOCKETS = {
 
 # 烘焙体积超过这个值就弹二次确认（GB）
 BAKECONFIRM_GB = 0.5
-# 参数预设要保存的键
-PRESET_KEYS = SIG_KEYS + ["烘焙_起始帧", "烘焙_结束帧"]
-PRESET_SLOTS = ("1", "2", "3")
-# 阻尼快捷档位：(面板值, 按钮文字)
-DAMP_PRESETS = ((0.0, "关"), (5.0, "弱"), (10.0, "中"), (30.0, "强"))
 
 # 发射模式：(key, 菜单文字, 发射体/毛发, 在体积中散布)
 EMIT_MODES = (
@@ -2180,21 +2174,6 @@ class CPC_MT_emit_mode(bpy.types.Menu):
                 icon='CHECKMARK' if key == cur else 'BLANK1').mode = key
 
 
-class CPC_OT_apply_damp(bpy.types.Operator):
-    bl_idname = "cpc.apply_damp"
-    bl_label = "应用阻尼并清缓存"
-    bl_description = "把面板里的空气阻力写进节点组，并清空模拟缓存（阻尼变了必须重算）"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        apply_damping()
-        clear_cache()
-        self.report({'INFO'}, "阻尼 k=%.5f 已应用（约 %d 帧后基本停住），缓存已清"
-                    % (damp_k(), int(damp_frames())))
-        redraw_ui()
-        return {'FINISHED'}
-
-
 class CPC_OT_set_layout(bpy.types.Operator):
     bl_idname = "cpc.set_layout"
     bl_label = "面板布局"
@@ -2212,82 +2191,10 @@ class CPC_OT_set_layout(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class CPC_OT_set_damp(bpy.types.Operator):
-    bl_idname = "cpc.set_damp"
-    bl_label = "快捷阻尼"
-    bl_description = "一键切换阻尼档位（应用并清缓存）"
-    bl_options = {'REGISTER', 'UNDO'}
-    value: FloatProperty(default=0.0, min=0.0, max=100.0)
-
-    def execute(self, context):
-        c = ctrl()
-        if not c:
-            self.report({'ERROR'}, "找不到 %s" % CTRL_NAME)
-            return {'CANCELLED'}
-        c[DAMP_KEY] = self.value
-        apply_damping()
-        clear_cache()
-        self.report({'INFO'}, "阻尼已设为 %.0f，缓存已清" % self.value)
-        redraw_ui()
-        return {'FINISHED'}
-
-
-class CPC_OT_preset_save(bpy.types.Operator):
-    bl_idname = "cpc.preset_save"
-    bl_label = "保存参数预设"
-    bl_options = {'REGISTER', 'UNDO'}
-    slot: StringProperty(default="1")
-
-    def execute(self, context):
-        c = ctrl()
-        if not c:
-            return {'CANCELLED'}
-        data = {}
-        for k in PRESET_KEYS:
-            if k in c.keys():
-                try:
-                    data[k] = float(c[k])
-                except (TypeError, ValueError):
-                    pass
-        c["预设_%s" % self.slot] = json.dumps(data, ensure_ascii=False)
-        self.report({'INFO'}, "已存到预设 %s（%d 项）" % (self.slot, len(data)))
-        redraw_ui()
-        return {'FINISHED'}
-
-
-class CPC_OT_preset_load(bpy.types.Operator):
-    bl_idname = "cpc.preset_load"
-    bl_label = "读取参数预设"
-    bl_options = {'REGISTER', 'UNDO'}
-    slot: StringProperty(default="1")
-
-    def execute(self, context):
-        c = ctrl()
-        key = "预设_%s" % self.slot
-        if not c or key not in c.keys():
-            self.report({'WARNING'}, "预设 %s 是空的" % self.slot)
-            return {'CANCELLED'}
-        try:
-            data = json.loads(str(c[key]))
-        except Exception as ex:
-            self.report({'ERROR'}, "预设 %s 损坏：%s" % (self.slot, ex))
-            return {'CANCELLED'}
-        n = 0
-        for k, v in data.items():
-            if k in c.keys():
-                c[k] = v
-                n += 1
-        apply_damping()
-        clear_cache()
-        self.report({'INFO'}, "已读取预设 %s（%d 项），缓存已清" % (self.slot, n))
-        redraw_ui()
-        return {'FINISHED'}
-
-
 class CPC_OT_set_time_scale(bpy.types.Operator):
     bl_idname = "cpc.set_time_scale"
     bl_label = "整体放慢"
-    bl_description = "所有参数不变，整体降低每帧推进量；fps 与帧数同步放大，物理时长不变"
+    bl_description = "所有参数不变，只缩放每帧位移；轨迹形状不变，改完要清缓存重算"
     bl_options = {'REGISTER', 'UNDO'}
     scale: FloatProperty(default=1.0, min=0.05, max=4.0)
 
@@ -2612,26 +2519,6 @@ def _summary(layout, c):
                icon='INFO')
 
 
-def _damp_row(layout, c):
-    row = layout.row(align=True)
-    cur = float(c.get(DAMP_KEY, 0.0))
-    for val, lab in DAMP_PRESETS:
-        sub = row.row(align=True)
-        sub.operator("cpc.set_damp", text=lab,
-                     depress=abs(cur - val) < 1e-6).value = val
-
-
-def _preset_box(layout, c):
-    box = layout.box()
-    box.label(text="参数预设", icon='PRESET')
-    for slot in PRESET_SLOTS:
-        row = box.row(align=True)
-        row.operator("cpc.preset_save", text="存 %s" % slot).slot = slot
-        row.operator("cpc.preset_load", text="读 %s" % slot).slot = slot
-        if ("预设_%s" % slot) not in c.keys():
-            row.label(text="空")
-
-
 def _layout_row(layout, c):
     """布局：两个互斥按钮，当前项按下"""
     row = layout.row(align=True)
@@ -2671,24 +2558,6 @@ def _page_ctrl(layout, ob, c):
             box = layout.box()
             box.label(text=title)
             _draw_params(box.column(align=True), c, items)
-
-    box = layout.box()
-    box.label(text="阻尼快捷", icon='SMOOTHCURVE')
-    _damp_row(box, c)
-    k = damp_k()
-    if k > 0:
-        box.label(text="约 %d 帧后基本停住（k=%.4f）" % (int(damp_frames()), k))
-        box.label(text="最终范围 ≈ 初速度 ÷ 阻尼，与时长无关", icon='BLANK1')
-    else:
-        box.label(text="匀速漂移；加阻尼要同步提高初速度", icon='INFO')
-    if damp_pending():
-        box.label(text="已改，正在自动应用…", icon='SORTTIME')
-    else:
-        box.label(text="已同步到节点", icon='CHECKMARK')
-    box.operator("cpc.apply_damp", icon='CHECKMARK',
-                 text="立即应用（手动）")
-
-    _preset_box(layout, c)
 
 
 def _page_emitter(layout, ob, c):
@@ -2820,13 +2689,9 @@ class CPC_PT_params(bpy.types.Panel):
             layout.label(text="请选中 CTRL_ 开头的控制物件")
 
 
-_CLASSES = (CPC_OT_apply_damp,
-           CPC_OT_set_time_scale,
-           CPC_OT_set_layout,
-           CPC_OT_set_damp, CPC_OT_set_emit_mode,
+_CLASSES = (CPC_OT_set_time_scale,
+           CPC_OT_set_layout, CPC_OT_set_emit_mode,
            CPC_MT_emit_mode,
-           CPC_OT_preset_save,
-           CPC_OT_preset_load,
            CPC_OT_build_system,
            CPC_OT_add,
            CPC_OT_bind, CPC_OT_select,

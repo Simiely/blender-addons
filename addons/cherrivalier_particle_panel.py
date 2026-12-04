@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 8),
+    "version": (2, 5, 9),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -78,6 +78,13 @@ FORCE_NODES = ("风向", "风衰减", "风力幅度", "风力",
 RANGE_WIND_NAME = "CTRL_风力范围"
 RANGE_RADIAL_NAME = "CTRL_径向范围"
 RANGE_NAMES = (RANGE_WIND_NAME, RANGE_RADIAL_NAME)
+
+# ---- 多发射方向（v2.5.9）----
+# `CTRL_发射方向` 的每个同名副本（.001/.002…）都是一股方向；粒子出生时**就近认主**。
+# 方向定义沿用现有约定 normalize(空位置 − 锚点合并XYZ)，所以主空行为与从前一致。
+# 数量是用户动态加减的，生成区只能是固定节点树 ⇒ 整条链放在迁移层 ensure_multi_direction()。
+MAX_DIRECTION = 4
+MD_PREFIX = "多向."
 
 # 各页要画的参数表。面板页**按名字引用这两个常量**，别写 GROUPS[-1] 之类的下标 ——
 # v2.5.5 往 GROUPS 末尾追加「力场」组后，_page_region 的 GROUPS[-1] 就指到了力场，
@@ -766,7 +773,7 @@ def ensure_migrations():
     加参数组时就容易漏掉覆盖 —— v2.5.7 的页面错位正是这种"顺手塞"的连带后果。
     """
     for fn in (ensure_damping_param, ensure_scale_ui, ensure_emit_scale,
-               ensure_boundary_noise, ensure_force_field):
+               ensure_boundary_noise, ensure_force_field, ensure_multi_direction):
         try:
             fn()
         except Exception as ex:
@@ -1043,6 +1050,134 @@ def ensure_force_field():
     except Exception:
         pass
     log("力场（风力 + 径向力）链路已迁移（默认 0/0/2/2，画面不变）")
+    return True
+
+
+def _direction_objects():
+    """参与发射方向的空：`CTRL_发射方向` + 同名副本（.001/.002…），最多 MAX_DIRECTION 个。
+
+    排序保证主空在前 —— 它同时是力场中心与范围球的父级。
+    """
+    found = [ob for ob in bpy.data.objects
+             if ob.name == DIRECTION or ob.name.startswith(DIRECTION + ".")]
+    found.sort(key=lambda o: (o.name != DIRECTION, o.name))
+    return found[:MAX_DIRECTION]
+
+
+def ensure_multi_direction():
+    """多发射方向：每个 `CTRL_发射方向*` 副本都是一股方向，粒子出生时**就近认主**。
+
+    - 方向 = normalize(空位置 − 锚点 `合并 XYZ`)，沿用现有约定 ⇒ 主空行为不变
+    - 分配 = 粒子出生点离哪个空近，就用哪个的方向（并列时取靠前的）
+    - 只作用于**出生那一帧**（`初速度矢量（恒定）`），与发射方向语义一致
+
+    为什么放在迁移层：方向空数量由用户动态加减，生成区只能是固定节点树。
+    这里按当前找到的对象**整条重建**，靠 `多方向_对象` 标记走快速路径，幂等。
+    """
+    ng = node_group()
+    if not ng:
+        return False
+    anchor = ng.nodes.get("合并 XYZ")
+    pos = ng.nodes.get("粒子位置")
+    base_dir = ng.nodes.get("矢量运算.001")
+    scale_node = ng.nodes.get("矢量运算.002")
+    if not all((anchor, pos, base_dir, scale_node)):
+        return False
+
+    objs = _direction_objects()
+    want = "|".join(o.name for o in objs)
+
+    # ① 快速路径：接的还是这批对象就别动（定时器每 0.5 秒会调）
+    nodes_ok = (len(objs) <= 1) or all(
+        ng.nodes.get("%s选择.%03d" % (MD_PREFIX, i)) for i in range(1, len(objs)))
+    if ng.get("多方向_对象", "") == want and nodes_ok:
+        return True
+
+    # ② 清掉上一次建的链路，按当前对象重来
+    for n in [n for n in ng.nodes if n.name.startswith(MD_PREFIX)]:
+        ng.nodes.remove(n)
+
+    # ③ 只有一股方向：退回原始接法
+    if len(objs) <= 1:
+        _relink(ng, base_dir, 0, scale_node, 0)
+        try:
+            ng["多方向_对象"] = want
+        except Exception:
+            pass
+        return True
+
+    # ④ 每股方向：位置 − 锚点 → normalize；并算出生点到该空的距离
+    dirs, diss = [], []
+    for i, ob in enumerate(objs):
+        if i == 0:
+            d = base_dir          # 主空复用现有的 矢量运算.001（normalize 结果）
+            src = ng.nodes.get("物体信息.001")
+        else:
+            oi = ng.nodes.new("GeometryNodeObjectInfo")
+            oi.name = "%sOI.%03d" % (MD_PREFIX, i)
+            oi.location = (2250.0, -2450.0 - 340.0 * i)
+            oi.transform_space = 'ORIGINAL'
+            try:
+                oi.inputs["Object"].default_value = ob
+            except Exception as ex:
+                log("方向空绑定失败:", ob.name, ex)
+            off = ng.nodes.new("ShaderNodeVectorMath")
+            off.name = "%s偏移.%03d" % (MD_PREFIX, i)
+            off.operation = 'SUBTRACT'
+            off.location = (2500.0, -2450.0 - 340.0 * i)
+            _relink(ng, oi, "Location", off, 0)
+            _relink(ng, anchor, 0, off, 1)
+            d = ng.nodes.new("ShaderNodeVectorMath")
+            d.name = "%s方向.%03d" % (MD_PREFIX, i)
+            d.operation = 'NORMALIZE'
+            d.location = (2740.0, -2450.0 - 340.0 * i)
+            _relink(ng, off, 0, d, 0)
+            src = oi
+        dis = ng.nodes.new("ShaderNodeVectorMath")
+        dis.name = "%s距离.%03d" % (MD_PREFIX, i)
+        dis.operation = 'DISTANCE'
+        dis.location = (2500.0, -2750.0 - 340.0 * i)
+        _relink(ng, pos, 0, dis, 0)
+        _relink(ng, src, "Location", dis, 1)
+        dirs.append(d)
+        diss.append(dis)
+
+    # ⑤ 就近认主：链式 Compare + Switch（矢量），距离用 MINIMUM 滚动取小
+    cur_dir, cur_dis = dirs[0], diss[0]
+    for i in range(1, len(objs)):
+        cmp = ng.nodes.new("FunctionNodeCompare")
+        cmp.name = "%s比较.%03d" % (MD_PREFIX, i)
+        cmp.data_type = 'FLOAT'
+        cmp.operation = 'LESS_THAN'
+        cmp.location = (2980.0, -2450.0 - 340.0 * i)
+        _relink(ng, diss[i], "Value", cmp, "A")
+        _relink(ng, cur_dis, "Value", cmp, "B")
+
+        sw = ng.nodes.new("GeometryNodeSwitch")
+        sw.name = "%s选择.%03d" % (MD_PREFIX, i)
+        sw.input_type = 'VECTOR'          # 坑：RNA 默认是 'GEOMETRY'，必须显式设
+        sw.location = (3220.0, -2450.0 - 340.0 * i)
+        _relink(ng, cmp, "Result", sw, "Switch")
+        _relink(ng, dirs[i], 0, sw, "False")   # 新的更远 ⇒ 用它（False = 条件不成立）
+        _relink(ng, cur_dir, 0, sw, "True")
+
+        mn = ng.nodes.new("ShaderNodeMath")
+        mn.name = "%s最小.%03d" % (MD_PREFIX, i)
+        mn.operation = 'MINIMUM'
+        mn.location = (2980.0, -2750.0 - 340.0 * i)
+        _relink(ng, cur_dis, "Value", mn, 0)
+        _relink(ng, diss[i], "Value", mn, 1)
+
+        cur_dir, cur_dis = sw, mn
+
+    # ⑥ 选中的方向接回「初速度缩放」节点
+    _relink(ng, cur_dir, "Output", scale_node, 0)
+    try:
+        ng["多方向_对象"] = want
+        ng.update_tag()
+    except Exception:
+        pass
+    log("多发射方向已就绪：%s（就近认主）" % " + ".join(o.name for o in objs))
     return True
 
 
@@ -3331,6 +3466,16 @@ def _page_region(layout, ob, c):
 
 def _page_direction(layout, ob, c):
     layout.label(text="发射方向：%s" % ob.name, icon='EMPTY_ARROWS')
+    objs = _direction_objects()
+    if len(objs) > 1:
+        layout.label(text="多方向生效中：%d 股，粒子出生时就近认主" % len(objs),
+                     icon='PARTICLES')
+        for o in objs:
+            layout.label(text="  %s%s" % (o.name, "  ← 你选中的这股" if o is ob else ""),
+                         icon='BLANK1')
+        layout.label(text="方向 = 从锚点指向本物体；挪动它就改方向", icon='INFO')
+    else:
+        layout.label(text="想多来几股方向：选中本空 Ctrl+D 复制，挪到别处即可", icon='INFO')
     box = layout.box()
     box.prop(ob, "rotation_euler", text="旋转")
     box.prop(ob, "location", text="位置")
@@ -3432,8 +3577,9 @@ class CPC_PT_params(bpy.types.Panel):
             return
         name = ob.name
         c = ctrl()
-        known = (CTRL_NAME, EMITTER, REGION, DIRECTION, CARRIER_NAME) + RANGE_NAMES
-        if name in known and c is None:
+        is_dir = name == DIRECTION or name.startswith(DIRECTION + ".")
+        known = (CTRL_NAME, EMITTER, REGION, CARRIER_NAME) + RANGE_NAMES
+        if (name in known or is_dir) and c is None:
             layout.label(text="找不到 %s" % CTRL_NAME, icon='ERROR')
             return
         if name == CTRL_NAME:
@@ -3442,7 +3588,7 @@ class CPC_PT_params(bpy.types.Panel):
             _page_emitter(layout, ob, c)
         elif name == REGION:
             _page_region(layout, ob, c)
-        elif name == DIRECTION:
+        elif is_dir:
             _page_direction(layout, ob, c)
         elif name in RANGE_NAMES:
             _page_force_range(layout, ob, c)

@@ -619,6 +619,82 @@ def run():
                  not any(x in dir_txt for x in ("杀死强度", "噪波强度"))):
         fails.append("ui_leak2")
 
+    log("=== 8.6 多发射方向（v2.5.9）===")
+    objs = m._direction_objects()
+    if not check("默认只有一股方向", len(objs) == 1, [o.name for o in objs]):
+        fails.append("mdir_base")
+    scale_node = ng.nodes["矢量运算.002"]
+    if not check("单股时走原始接法",
+                 scale_node.inputs[0].links
+                 and scale_node.inputs[0].links[0].from_node.name == "矢量运算.001"):
+        fails.append("mdir_single")
+
+    def _mdir_count():
+        """返回 (粒子数, X 均值)。X 均值是"方向是否分头走"的稳健判据：
+        单股方向让粒子整体朝一侧漂（均值明显偏离 0），对半分则相互抵消回 0。
+        位置标准差不行 —— 发射盘自身宽度（≈1.6）会淹没速度带来的位移（≈0.3）。"""
+        c.update_tag(refresh={'DATA'})
+        m.clear_cache()
+        sc.frame_set(0)
+        bpy.context.view_layer.update()
+        for f in range(1, 16):
+            sc.frame_set(f)
+            bpy.context.view_layer.update()
+        dg5 = bpy.context.evaluated_depsgraph_get()
+        dg5.update()
+        sx = n = 0.0
+        for i in dg5.object_instances:
+            if i.is_instance and i.parent and i.parent.original == ob:
+                sx += i.matrix_world.translation.x
+                n += 1
+        return int(n), (sx / n if n else 0.0)
+
+    # 方向 = normalize(空位置 − 锚点)。把两个空摆在锚点两侧、同 Y/Z
+    # ⇒ 两股方向就是纯 ±X，且势力分界正好落在发射盘中心，对半分最干净。
+    main_dir_ob = bpy.data.objects[m.DIRECTION]
+    old_loc = main_dir_ob.location.copy()
+    main_dir_ob.location = (-3.09, 0.83, -6.6)
+    n1c, mx1 = _mdir_count()
+    dup = bpy.data.objects.new(m.DIRECTION + ".001", None)
+    dup.empty_display_type = 'ARROWS'
+    dup.location = (2.91, 0.83, -6.6)
+    bpy.context.scene.collection.objects.link(dup)
+    m.ensure_multi_direction()
+    objs2 = m._direction_objects()
+    if not check("复制后识别为 2 股", len(objs2) == 2, [o.name for o in objs2]):
+        fails.append("mdir_two")
+    src = (scale_node.inputs[0].links[0].from_node.name
+           if scale_node.inputs[0].links else "-")
+    if not check("2 股时改接就近选择链", src.startswith("多向.选择"), src):
+        fails.append("mdir_chain")
+    if not check("每股都有独立的 ObjectInfo",
+                 ng.nodes.get("多向.OI.001") is not None
+                 and ng.nodes["多向.OI.001"].inputs["Object"].default_value is dup):
+        fails.append("mdir_oi")
+    n1 = len(ng.nodes)
+    m.ensure_multi_direction()
+    if not check("多方向迁移幂等", len(ng.nodes) == n1, (n1, len(ng.nodes))):
+        fails.append("mdir_idem")
+
+    n2, mx2 = _mdir_count()
+    log("    X 均值：单股 %.4f（%d 个）  双股 %.4f（%d 个）" % (mx1, n1c, mx2, n2))
+    if not check("单股方向让粒子整体朝一侧漂", abs(mx1) > 0.2, round(mx1, 4)):
+        fails.append("mdir_single_drift")
+    if not check("双股把漂移抵消掉（分头走）",
+                 abs(mx2) < abs(mx1) * 0.35, "%.4f vs %.4f" % (mx2, mx1)):
+        fails.append("mdir_split")
+
+    bpy.data.objects.remove(dup, do_unlink=True)
+    main_dir_ob.location = old_loc
+    m.ensure_multi_direction()
+    src = (scale_node.inputs[0].links[0].from_node.name
+           if scale_node.inputs[0].links else "-")
+    if not check("删掉副本退回单股", src == "矢量运算.001", src):
+        fails.append("mdir_revert")
+    if not check("退回后链路节点清干净",
+                 not [x for x in ng.nodes if x.name.startswith(m.MD_PREFIX)]):
+        fails.append("mdir_clean")
+
     log("=== 9. 清理 ===")
     try:
         m.clear_cache()

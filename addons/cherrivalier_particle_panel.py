@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 3),
+    "version": (2, 5, 4),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -53,7 +53,8 @@ GROUPS = [
     ("运动", [("运动_初速度", "初速度"), ("运动_随机初速度", "随机初速度")]),
     ("阻尼", [("运动_空气阻力", "空气阻力")]),
     ("时间", [("时间_起始帧", "起始帧"), ("时间_结束帧", "结束帧")]),
-    ("边界", [("边界_杀死强度", "杀死强度")]),
+    ("边界", [("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
+              ("边界_噪波强度", "噪波强度"), ("边界_噪波缩放", "噪波缩放")]),
 ]
 
 # 参数表是唯一来源：面板显示和缓存签名都从这里推导
@@ -114,6 +115,48 @@ SCALE_UI = {
 # 目前只有密度用到 scale：发射量随时间缩放一起变，避免慢放堆积
 EXTRA_DRIVER_VARS = {"scale": SCALE_KEY}
 
+# ---- 边界内收 + 噪波（v2.5.4）----
+# 原链路：区域淡出 = clamp(1 - k*外部距离, 0, 1)。区域内外部距离恒为 0，
+# 所以 k 再大也只能删飞出顶面的粒子（实测约 8900 个就饱和），杀不到区域内部。
+# 新链路把 Value 换成「外部距离 + (内收 + 噪波) * 杀死距离」：
+#   区域淡出 = clamp(1 - k*d - u - a*(2*noise-1), 0, 1)
+#   u = 边界_内收/100，a = 边界_噪波强度/100，noise ∈ [0,1] 来自粒子位置的 3D 噪波
+# 内收 / 噪波强度按「杀死距离 = 1/k」归一化 ⇒ 改杀死强度不用重调这两个参数。
+# 默认 0/0/5 时附加量恒为 0，链路对求值完全中性，老工程加载后画面不会变。
+INWARD_KEY = "边界_内收"
+NOISE_AMP_KEY = "边界_噪波强度"
+NOISE_SCALE_KEY = "边界_噪波缩放"
+
+BOUNDARY_KEYS = (INWARD_KEY, NOISE_AMP_KEY, NOISE_SCALE_KEY)
+BOUNDARY_NODES = ("噪波纹理", "噪波展宽", "噪波中心", "噪波加权",
+                  "内收合成", "内收距离", "边界距离")
+
+BOUNDARY_UI = {
+    INWARD_KEY: {
+        "min": 0.0, "max": 100.0, "soft_min": 0.0, "soft_max": 100.0,
+        "step": 1.0, "precision": 1, "default": 0.0,
+        "description": "向内收：0=原边界，100=杀死线推进到区域内部（区内粒子全删）；按杀死距离归一化",
+    },
+    NOISE_AMP_KEY: {
+        "min": 0.0, "max": 100.0, "soft_min": 0.0, "soft_max": 100.0,
+        "step": 1.0, "precision": 1, "default": 0.0,
+        "description": "噪波强度：把杀死边界变成起伏不平的噪波面，0=平直边界；按杀死距离归一化",
+    },
+    NOISE_SCALE_KEY: {
+        "min": 0.0, "max": 1000.0, "soft_min": 0.0, "soft_max": 50.0,
+        "step": 0.1, "precision": 1, "default": 5.0,
+        "description": "噪波缩放：数值越大噪波越密（空间频率越高），0=全场恒定",
+    },
+}
+
+# 三个新参数各自的驱动。表达式里的 /100 把面板百分比换成归一化系数，
+# 这样不用额外加除法节点。
+BOUNDARY_DRIVER_SPECS = (
+    (NOISE_SCALE_KEY, 'nodes["噪波纹理"].inputs[2].default_value', "v", "v"),
+    (NOISE_AMP_KEY, 'nodes["噪波加权"].inputs[1].default_value', "v", "v / 100"),
+    (INWARD_KEY, 'nodes["内收合成"].inputs[1].default_value', "v", "v / 100"),
+)
+
 DRIVER_SPECS = (
     # 密度乘上时间缩放：慢放时发射量同步减少，否则粒子走得慢却照常出生 → 堆积
     ("形状_密度", 'nodes["简易粒子系统"].inputs[3].default_value', "v", "v * scale"),
@@ -129,7 +172,7 @@ DRIVER_SPECS = (
     ("运动_随机初速度", 'nodes["随机速度幅度"].inputs[3].default_value', "v", "v"),
     ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v"),
     (SCALE_KEY, 'nodes["缩放系数"].outputs[0].default_value', "v", "v", GROUP_INNER),
-)
+) + BOUNDARY_DRIVER_SPECS
 
 DEFAULT_PARAMS = {
     "形状_密度": 500.0,
@@ -140,6 +183,9 @@ DEFAULT_PARAMS = {
     "运动_初速度": 1.0,
     "运动_随机初速度": 0.2,
     "边界_杀死强度": 1.22,
+    INWARD_KEY: 0.0,
+    NOISE_AMP_KEY: 0.0,
+    NOISE_SCALE_KEY: 5.0,
     "时间_起始帧": 0.0,
     "时间_结束帧": 1000.0,
 }
@@ -549,8 +595,14 @@ def ensure_emit_scale():
     幂等：变量已在就直接返回。纯内存检查，定时器每 0.5 秒调一次没有开销。
     这样旧工程不用重建系统、不用手改驱动，加载新插件后自动获得 v2.5.0 行为。
     v2.5.1 起顺带补速度系数滑块的 UI 元数据（同一个迁移入口，覆盖所有调用点）。
+    v2.5.4 起再补「边界内收 + 噪波」链路：定时器 / load_post / register 都走这里，
+    旧工程只要加载新插件就自动迁移，不用重建系统、也不会丢已调好的参数。
     """
     ensure_scale_ui()
+    try:
+        ensure_boundary_noise()
+    except Exception as ex:
+        log("边界内收/噪波迁移失败:", ex)
     ng = node_group()
     c = ctrl()
     if not ng or not c or not ng.animation_data:
@@ -572,6 +624,124 @@ def ensure_emit_scale():
         d.expression = "%s * scale" % main
         return True
     return False
+
+
+def _bnd_link(ng, a, ai, b, bi):
+    """单输入 socket 的幂等连线：先摘掉旧线再接，避免重复线 / 残留旧路径。"""
+    inp = b.inputs[bi]
+    for l in list(inp.links):
+        ng.links.remove(l)
+    ng.links.new(a.outputs[ai], inp)
+
+
+def ensure_boundary_noise():
+    """旧工程迁移：补「边界内收 + 噪波」的 7 个节点、10 条连线、3 个属性和驱动。
+
+    幂等：节点/驱动/主连线齐全就直接返回，定时器每 0.5 秒调一次也没有开销。
+    三个新属性默认 0/0/5，附加距离恒为 0，迁移后画面与迁移前完全一致。
+    节点规格与「生成区」（tools/export_nodes.py 产出的代码）逐项对应，别只改一边。
+    """
+    c, ng = ctrl(), node_group()
+    if not c or not ng:
+        return False
+    fade = ng.nodes.get("区域淡出")
+    ext = ng.nodes.get("外部距离")
+    kill = ng.nodes.get("杀死距离")
+    pos = ng.nodes.get("粒子位置")
+    if not all((fade, ext, kill, pos)):
+        return False  # 不是本插件建的树，别乱动
+
+    # ① 属性 + UI 元数据：只补缺失，不覆盖用户已经调过的值
+    for key, ui in BOUNDARY_UI.items():
+        if key not in c.keys():
+            c[key] = float(ui["default"])
+        try:
+            d = c.id_properties_ui(key).as_dict()
+            if (d.get("max") == ui["max"] and d.get("precision") == ui["precision"]
+                    and abs(float(d.get("default", -1.0)) - ui["default"]) < 1e-6):
+                continue
+            c.id_properties_ui(key).update(**ui)
+        except Exception as ex:
+            log("边界参数 UI 设置失败:", key, ex)
+
+    # ② 快速路径：结构完整就直接返回
+    ad = ng.animation_data
+    paths = {fc.data_path for fc in ad.drivers} if ad else set()
+    main_ok = (len(fade.inputs[0].links) == 1
+               and fade.inputs[0].links[0].from_node.name == "边界距离")
+    if (all(n in ng.nodes for n in BOUNDARY_NODES) and main_ok
+            and all(s[1] in paths for s in BOUNDARY_DRIVER_SPECS)):
+        return True
+
+    # ③ 建节点（缺哪个补哪个；已存在的只校正 operation / 默认值）
+    def math_node(name, op, loc):
+        n = ng.nodes.get(name)
+        if n is None:
+            n = ng.nodes.new("ShaderNodeMath")
+            n.name = name
+        n.location = loc
+        n.warning_propagation = 'ALL'
+        n.operation = op
+        return n
+
+    noise = ng.nodes.get("噪波纹理")
+    if noise is None:
+        noise = ng.nodes.new("ShaderNodeTexNoise")
+        noise.name = "噪波纹理"
+    noise.location = (650.0, -1600.0)
+    noise.warning_propagation = 'ALL'
+    noise.noise_dimensions = '3D'
+    noise.noise_type = 'FBM'
+    if not noise.inputs[2].is_linked:
+        noise.inputs[2].default_value = BOUNDARY_UI[NOISE_SCALE_KEY]["default"]
+
+    widen = math_node("噪波展宽", 'MULTIPLY', (880.0, -1600.0))
+    widen.inputs[1].default_value = 2.0
+    center = math_node("噪波中心", 'SUBTRACT', (1100.0, -1600.0))
+    center.inputs[1].default_value = 1.0
+    weight = math_node("噪波加权", 'MULTIPLY', (1320.0, -1600.0))
+    inward = math_node("内收合成", 'ADD', (1540.0, -1600.0))
+    dist = math_node("内收距离", 'MULTIPLY', (1760.0, -1600.0))
+    boundary = math_node("边界距离", 'ADD', (1980.0, -1450.0))
+
+    # ④ 连线：噪波 → 归一化 → 加权 → 内收 → 乘杀死距离 → 加到外部距离
+    _bnd_link(ng, pos, 0, noise, 0)
+    _bnd_link(ng, noise, 0, widen, 0)
+    _bnd_link(ng, widen, 0, center, 0)
+    _bnd_link(ng, center, 0, weight, 0)
+    _bnd_link(ng, weight, 0, inward, 0)
+    _bnd_link(ng, inward, 0, dist, 0)
+    _bnd_link(ng, kill, 0, dist, 1)
+    _bnd_link(ng, ext, 0, boundary, 0)
+    _bnd_link(ng, dist, 0, boundary, 1)
+    _bnd_link(ng, boundary, 0, fade, 0)
+
+    # ⑤ 补驱动（已存在的跳过，避免覆盖用户改过的表达式）
+    for prop, path, var, expr in BOUNDARY_DRIVER_SPECS:
+        if path in paths:
+            continue
+        try:
+            fc = ng.driver_add(path)
+            d = fc.driver
+            d.type = 'SCRIPTED'
+            while len(d.variables):
+                d.variables.remove(d.variables[0])
+            v = d.variables.new()
+            v.name = var
+            v.type = 'SINGLE_PROP'
+            v.targets[0].id = c
+            v.targets[0].data_path = '["%s"]' % prop
+            d.expression = expr
+            paths.add(path)
+        except Exception as ex:
+            log("边界驱动创建失败:", path, ex)
+    try:
+        c.update_tag(refresh={'DATA'})
+        ng.update_tag()
+    except Exception:
+        pass
+    log("边界内收/噪波链路已迁移（默认 0/0/5，画面不变）")
+    return True
 
 
 def set_time_scale(scale):
@@ -1719,7 +1889,7 @@ def build_nodes():
     ng.links.new(ng.nodes['Instance on Points'].outputs[0], ng.nodes['Switch.002'].inputs[1])
     ng.links.new(ng.nodes['Switch.002'].outputs[0], ng.nodes['Group Output'].inputs[0])
     ng.links.new(ng.nodes['Group Input'].outputs[6], ng.nodes['Switch.002'].inputs[0])
-    # ---- NG_CoreFX（28 节点）----
+    # ---- NG_CoreFX（35 节点）----
     ng = bpy.data.node_groups.new('NG_CoreFX', 'GeometryNodeTree')
     out['NG_CoreFX'] = ng
     s = ng.interface.new_socket('几何数据', in_out='OUTPUT', socket_type='NodeSocketGeometry')
@@ -1950,6 +2120,60 @@ def build_nodes():
     n.warning_propagation = 'ALL'
     n.mode = 'ALL'
     n.domain = 'POINT'
+    n = ng.nodes.new('ShaderNodeTexNoise')
+    n.name = '噪波纹理'
+    n.location = (650.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.noise_dimensions = '3D'
+    n.noise_type = 'FBM'
+    n.inputs[1].default_value = 0.0
+    n.inputs[2].default_value = 5.0
+    n.inputs[3].default_value = 2.0
+    n.inputs[4].default_value = 0.5
+    n.inputs[5].default_value = 2.0
+    n.inputs[6].default_value = 0.0
+    n.inputs[7].default_value = 1.0
+    n.inputs[8].default_value = 0.0
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '噪波展宽'
+    n.location = (880.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = 2.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '噪波中心'
+    n.location = (1100.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'SUBTRACT'
+    n.inputs[1].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '噪波加权'
+    n.location = (1320.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = 0.5
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '内收合成'
+    n.location = (1540.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[1].default_value = 0.5
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '内收距离'
+    n.location = (1760.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '边界距离'
+    n.location = (1980.0, -1450.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'ADD'
+    n.inputs[2].default_value = 0.5
     ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['矢量运算'].inputs[0])
     ng.links.new(ng.nodes['合并 XYZ'].outputs[0], ng.nodes['矢量运算'].inputs[1])
     ng.links.new(ng.nodes['矢量运算'].outputs[0], ng.nodes['矢量运算.001'].inputs[0])
@@ -1971,7 +2195,6 @@ def build_nodes():
     ng.links.new(ng.nodes['顶面判定'].outputs[0], ng.nodes['外部标记'].inputs[1])
     ng.links.new(ng.nodes['表面距离'].outputs[1], ng.nodes['外部距离'].inputs[0])
     ng.links.new(ng.nodes['外部标记'].outputs[0], ng.nodes['外部距离'].inputs[1])
-    ng.links.new(ng.nodes['外部距离'].outputs[0], ng.nodes['区域淡出'].inputs[0])
     ng.links.new(ng.nodes['杀死距离'].outputs[0], ng.nodes['区域淡出'].inputs[2])
     ng.links.new(ng.nodes['区域淡出'].outputs[0], ng.nodes['尺寸×区域'].inputs[1])
     ng.links.new(ng.nodes['物体实例化'].outputs[0], ng.nodes['组输出'].inputs[0])
@@ -1980,6 +2203,16 @@ def build_nodes():
     ng.links.new(ng.nodes['出界判定'].outputs[0], ng.nodes['删除出界粒子'].inputs[1])
     ng.links.new(ng.nodes['简易粒子系统'].outputs[0], ng.nodes['删除出界粒子'].inputs[0])
     ng.links.new(ng.nodes['删除出界粒子'].outputs[0], ng.nodes['物体实例化'].inputs[0])
+    ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['噪波纹理'].inputs[0])
+    ng.links.new(ng.nodes['噪波纹理'].outputs[0], ng.nodes['噪波展宽'].inputs[0])
+    ng.links.new(ng.nodes['噪波展宽'].outputs[0], ng.nodes['噪波中心'].inputs[0])
+    ng.links.new(ng.nodes['噪波中心'].outputs[0], ng.nodes['噪波加权'].inputs[0])
+    ng.links.new(ng.nodes['噪波加权'].outputs[0], ng.nodes['内收合成'].inputs[0])
+    ng.links.new(ng.nodes['内收合成'].outputs[0], ng.nodes['内收距离'].inputs[0])
+    ng.links.new(ng.nodes['杀死距离'].outputs[0], ng.nodes['内收距离'].inputs[1])
+    ng.links.new(ng.nodes['外部距离'].outputs[0], ng.nodes['边界距离'].inputs[0])
+    ng.links.new(ng.nodes['内收距离'].outputs[0], ng.nodes['边界距离'].inputs[1])
+    ng.links.new(ng.nodes['边界距离'].outputs[0], ng.nodes['区域淡出'].inputs[0])
     return out
 
 # ==== END GENERATED ====
@@ -2151,6 +2384,7 @@ def build_system():
         log("阻尼初始化失败:", ex)
     try:
         ensure_scale_ui()
+        ensure_boundary_noise()  # 新工程也要给三个边界参数写 UI 元数据
     except Exception as ex:
         log("速度系数 UI 初始化失败:", ex)
     try:
@@ -2685,8 +2919,13 @@ def _page_region(layout, ob, c):
     box.prop(ob, "location", text="位置")
     box = layout.box()
     box.label(text="边界")
-    _draw_params(box.column(align=True), c, [("边界_杀死强度", "杀死强度")])
-    layout.label(text="区域外的粒子会按强度缩小至消失", icon='INFO')
+    _draw_params(box.column(align=True), c, GROUPS[-1][1])
+    layout.label(text="杀死强度只管区域外；区内粒子靠「向内收」多杀", icon='INFO')
+    box = layout.box()
+    box.label(text="噪波边界")
+    box.label(text="强度把杀死线变成起伏面；缩放越大噪波越密", icon='BLANK1')
+    box.label(text="0 / 0 = 与原版完全一致；两者按杀死距离归一化", icon='INFO')
+    box.label(text="改完要清缓存重算（模拟区按帧累积）", icon='BLANK1')
 
 
 def _page_direction(layout, ob, c):

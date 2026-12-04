@@ -9,7 +9,8 @@
 覆盖
 ----
 初始化 → 对象/节点组/驱动数 → socket 校验 → 参数驱动 → 阻尼
-→ 发射量缩放 → 速度系数任意值 → 发射模式 → 布局 → 跑帧求值 → 收尾清理
+→ 发射量缩放 → 速度系数任意值 → 发射模式 → 布局 → 跑帧求值
+→ 边界内收/噪波（结构 + 驱动 + 粒子数）→ 收尾清理
 
 注意
 ----
@@ -71,7 +72,7 @@ def run():
         fails.append("ng")
     ng = m.node_group()
     drv = len(ng.animation_data.drivers) if ng and ng.animation_data else 0
-    if not check("外层 12 条驱动", drv == 12, drv):
+    if not check("外层 15 条驱动", drv == 15, drv):
         fails.append("drivers")
     inner = bpy.data.node_groups.get(m.GROUP_INNER)
     sub = len(inner.animation_data.drivers) if inner and inner.animation_data else 0
@@ -216,6 +217,121 @@ def run():
                  "%.3f (%d/%d)" % (ratio, n_slow, n)):
         fails.append("emit_count")
     c[m.SCALE_KEY] = 1.0
+    c.update_tag(refresh={'DATA'})
+
+    log("=== 7.5 边界内收 / 噪波（v2.5.4）===")
+    bkeys = (m.INWARD_KEY, m.NOISE_AMP_KEY, m.NOISE_SCALE_KEY)
+    if not check("三个新参数默认 0/0/5",
+                 all(k in c.keys() for k in bkeys)
+                 and [c[k] for k in bkeys] == [0.0, 0.0, 5.0],
+                 [c.get(k) for k in bkeys]):
+        fails.append("bnd_props")
+    for k in bkeys:
+        u = c.id_properties_ui(k).as_dict()
+        if not check("UI 元数据 %s" % k,
+                     u.get("precision") == 1 and u.get("max") == m.BOUNDARY_UI[k]["max"],
+                     u.get("max")):
+            fails.append("bnd_ui")
+    missing = [x for x in m.BOUNDARY_NODES if x not in ng.nodes]
+    if not check("7 个边界节点齐全", not missing, missing):
+        fails.append("bnd_nodes")
+        return fails
+    ops = {"噪波展宽": "MULTIPLY", "噪波中心": "SUBTRACT", "噪波加权": "MULTIPLY",
+           "内收合成": "ADD", "内收距离": "MULTIPLY", "边界距离": "ADD"}
+    if not check("噪波节点类型 / 运算正确",
+                 ng.nodes["噪波纹理"].bl_idname == "ShaderNodeTexNoise"
+                 and ng.nodes["噪波纹理"].noise_dimensions == '3D'
+                 and all(ng.nodes[k].operation == v for k, v in ops.items())):
+        fails.append("bnd_ops")
+    fade = ng.nodes["区域淡出"]
+    if not check("区域淡出 Value 改接 边界距离",
+                 len(fade.inputs[0].links) == 1
+                 and fade.inputs[0].links[0].from_node.name == "边界距离"):
+        fails.append("bnd_rewire")
+    if not check("噪波由粒子位置驱动",
+                 ng.nodes["噪波纹理"].inputs[0].links
+                 and ng.nodes["噪波纹理"].inputs[0].links[0].from_node.name == "粒子位置"):
+        fails.append("bnd_pos")
+    if not check("内收/噪波按杀死距离归一化",
+                 ng.nodes["内收距离"].inputs[1].links
+                 and ng.nodes["内收距离"].inputs[1].links[0].from_node.name == "杀死距离"):
+        fails.append("bnd_norm")
+    by_path = {f.data_path: f.driver.expression for f in ng.animation_data.drivers}
+    want = dict((s[1], s[3]) for s in m.BOUNDARY_DRIVER_SPECS)
+    if not check("3 条新驱动齐全且表达式正确",
+                 all(by_path.get(p) == e for p, e in want.items()),
+                 {p: by_path.get(p) for p in want}):
+        fails.append("bnd_drivers")
+
+    c[m.INWARD_KEY] = 60.0
+    c[m.NOISE_AMP_KEY] = 40.0
+    c[m.NOISE_SCALE_KEY] = 12.5
+    c.update_tag(refresh={'DATA'})
+    bpy.context.view_layer.update()
+    for label, node, idx, expect in (
+            ("内收 60% -> socket 0.6", "内收合成", 1, 0.6),
+            ("噪波强度 40% -> socket 0.4", "噪波加权", 1, 0.4),
+            ("噪波缩放 12.5 -> Scale", "噪波纹理", 2, 12.5)):
+        got = ng.nodes[node].inputs[idx].default_value
+        if not check(label, abs(got - expect) < 1e-4, got):
+            fails.append("bnd_driver_value")
+    n_nodes, n_drv = len(ng.nodes), len(ng.animation_data.drivers)
+    m.ensure_boundary_noise()
+    if not check("迁移幂等：不重复加节点/驱动",
+                 len(ng.nodes) == n_nodes and len(ng.animation_data.drivers) == n_drv):
+        fails.append("bnd_idempotent")
+
+    # 定量用与前期实测一致的 k=5 / 100 帧场景：此时加大杀死强度已经饱和，
+    # 正好能验证「内收 / 噪波还能继续多杀」。同时量实例尺寸，因为内收的主要
+    # 可见效果是让粒子按 1-u 淡出变小（实例数要到 u≈98 才陡降）。
+    c["边界_杀死强度"] = 5.0
+    c.update_tag(refresh={'DATA'})
+
+    def _bmeasure(u, a, ns, frames=100):
+        c[m.INWARD_KEY] = u
+        c[m.NOISE_AMP_KEY] = a
+        c[m.NOISE_SCALE_KEY] = ns
+        c.update_tag(refresh={'DATA'})
+        m.clear_cache()
+        sc.frame_set(0)
+        bpy.context.view_layer.update()
+        for f in range(1, frames + 1):
+            sc.frame_set(f)
+            bpy.context.view_layer.update()
+        dg3 = bpy.context.evaluated_depsgraph_get()
+        dg3.update()
+        # 实例句柄出了迭代器就失效，必须在同一个循环里取 scale
+        total, ssum = 0, 0.0
+        for i in dg3.object_instances:
+            if i.is_instance and i.parent and i.parent.original == ob:
+                total += 1
+                ssum += i.matrix_world.to_scale()[0]
+        return total, (ssum / total if total else 0.0)
+
+    n_base, s_base = _bmeasure(0.0, 0.0, 5.0)
+    n_in, s_in = _bmeasure(60.0, 0.0, 5.0)
+    n_all, s_all = _bmeasure(100.0, 0.0, 5.0)
+    n_noise, s_noise = _bmeasure(60.0, 100.0, 5.0)
+    log("    实例数: 原状=%d 内收60=%d 内收100=%d 内收60+噪波100=%d"
+        % (n_base, n_in, n_all, n_noise))
+    log("    平均尺寸: 原状=%.6f 内收60=%.6f 噪波=%.6f"
+        % (s_base, s_in, s_noise))
+    if not check("默认值仍是原版行为（有粒子）", n_base > 10000, n_base):
+        fails.append("bnd_base")
+    if not check("杀死强度饱和后内收 60 仍能多杀", n_in < n_base * 0.98, n_in):
+        fails.append("bnd_inward")
+    if not check("内收 60 使区内粒子淡出变小",
+                 s_base > 0 and s_in < s_base * 0.6, "%.6f/%.6f" % (s_in, s_base)):
+        fails.append("bnd_fade")
+    if not check("向内收 100 全部杀死", n_all < n_base * 0.02, n_all):
+        fails.append("bnd_all")
+    if not check("噪波强度确实改变边界结果", abs(n_noise - n_in) > 10,
+                 abs(n_noise - n_in)):
+        fails.append("bnd_noise")
+    c["边界_杀死强度"] = 1.22
+    c[m.INWARD_KEY] = 0.0
+    c[m.NOISE_AMP_KEY] = 0.0
+    c[m.NOISE_SCALE_KEY] = 5.0
     c.update_tag(refresh={'DATA'})
 
     log("=== 8. 面板绘制（假 layout 冒烟）===")

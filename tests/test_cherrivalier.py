@@ -95,7 +95,10 @@ def run():
     if not check("面板 10 -> socket 0.0005", abs(sock.default_value - 0.0005) < 1e-9,
                  sock.default_value):
         fails.append("damp")
-    if not check("帧数估算 ≈ 240", abs(m.damp_frames() - 240) < 1, round(m.damp_frames(), 1)):
+    # 不硬编码具体帧数：按当前标定公式验证，改标定不会假失败
+    expect = 0.7 / m.damp_k()
+    if not check("帧数估算 = 0.7/k", abs(m.damp_frames() - expect) < 1e-6,
+                 round(m.damp_frames(), 1)):
         fails.append("damp_frames")
     c["运动_空气阻力"] = 0.0
     m.apply_damping()

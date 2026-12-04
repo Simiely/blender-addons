@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 1),
+    "version": (2, 1, 1),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Shimflow 粒子系统：添加控制部件、按选择编辑参数、缓存烘焙",
@@ -438,9 +438,13 @@ def damp_k():
 
 
 def damp_frames():
-    """实测标定：速度衰减到 5% 所需帧数 ≈ 0.12 / k"""
+    """实测标定：基本停住所需帧数 ≈ 0.7 / k
+
+    早期写的 0.12/k 与实际差一个量级（k=0.005 时算出 24 帧，实测要约 150 帧
+    才饱和）。这里按实测重标：k=0.005→140 帧、k=0.0015→467 帧。
+    """
     k = damp_k()
-    return 0.0 if k <= 0 else 0.12 / k
+    return 0.0 if k <= 0 else 0.7 / k
 
 
 def ensure_damping_param():
@@ -2044,7 +2048,7 @@ class CPC_OT_apply_damp(bpy.types.Operator):
     def execute(self, context):
         apply_damping()
         clear_cache()
-        self.report({'INFO'}, "阻尼 k=%.5f 已应用（约 %d 帧减速到 5%%），缓存已清"
+        self.report({'INFO'}, "阻尼 k=%.5f 已应用（约 %d 帧后基本停住），缓存已清"
                     % (damp_k(), int(damp_frames())))
         redraw_ui()
         return {'FINISHED'}
@@ -2502,7 +2506,7 @@ def _page_ctrl(layout, ob, c):
     _damp_row(box, c)
     k = damp_k()
     if k > 0:
-        box.label(text="约 %d 帧减速到 5%%（k=%.4f）" % (int(damp_frames()), k))
+        box.label(text="约 %d 帧后基本停住（k=%.4f）" % (int(damp_frames()), k))
         box.label(text="最终范围 ≈ 初速度 ÷ 阻尼，与时长无关", icon='BLANK1')
     else:
         box.label(text="匀速漂移；加阻尼要同步提高初速度", icon='INFO')

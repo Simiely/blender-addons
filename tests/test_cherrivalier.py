@@ -146,7 +146,7 @@ def run():
                  and ui.get("min", 1e9) <= 2e-6
                  and abs(float(ui.get("default", 0.0)) - 1.0) < 1e-6, ui):
         fails.append("scale_ui")
-    if not check("面板数值精度最多 2 位", m.SCALE_UI["precision"] <= 2,
+    if not check("面板数值精度 1 位小数", m.SCALE_UI["precision"] == 1,
                  m.SCALE_UI["precision"]):
         fails.append("precision")
     bpy.ops.cpc.set_time_scale(scale=1.0)

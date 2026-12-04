@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 2),
+    "version": (2, 5, 3),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -106,7 +106,7 @@ GROUP_INNER = "简易粒子系统"  # 系数节点在子组里，驱动要挂在
 SCALE_UI = {
     "min": 1e-6, "max": 1e6,
     "soft_min": 0.0, "soft_max": 4.0,
-    "step": 0.01, "precision": 2, "default": 1.0,
+    "step": 0.1, "precision": 1, "default": 1.0,
     "description": "速度系数：<1 减速 / 1 原速 / >1 加速；可输入任意正数，位移与发射量同步缩放",
 }
 

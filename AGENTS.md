@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.9（commit `fa347aa`）
+> 📌 **文档基线**：2026-12-04 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.10（commit `e0d417b`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈
@@ -135,6 +135,14 @@
   `ob.driver_add("empty_display_size")` 可用且**实时跟随**。用
   `empty_display_type='SPHERE'` 的 Empty 当"范围指示器"很合适 —— 空物体不进渲染、
   不参与模拟，挂在父级下还能自动跟随位置。
+- ★ **「定帧下粒子在抖 / 渲染一直刷新」先查 `needs_bake()`，别先怀疑插件**。
+  Simulation Zone 的状态**只在顺序播放或烘焙后才可靠**；定帧用 Cycles 渲染时每次同步
+  都要重解全部帧，症状就是抖动 + 渲染不停重启。实测判据：
+  ① 定帧下连续求值 5 次看位置 Δ 是否为 0（是 0 ⇒ 插件无非确定性）
+  ② 给 `_damp_auto` 加计数器跑几秒，看 `dirty/apply/redraw` 是否为 0（是 0 ⇒ 后台干净）
+  ③ 查 `baked_blocks()` / `needs_bake()` / 运动模糊开关
+  另注意发射种子是 `随机种 + Scene Time.Frame`，**子帧求值会得到不同粒子集**，
+  运动模糊开着会加剧。插件侧只能做提示（`_bake_alert`），消不掉物理本身。
 - ★ **`GeometryNodeSwitch.input_type` RNA 默认是 `'GEOMETRY'`**，而 `nodes.new()` 给的可能是
   `'FLOAT'`；要用矢量分支**必须显式 `node.input_type = 'VECTOR'`**，否则接上去求值恒 0。
   这是「枚举不能按 RNA 默认值过滤」那条的又一实例。

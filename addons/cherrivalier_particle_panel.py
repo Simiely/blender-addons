@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 19),
+    "version": (2, 5, 21),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -1381,16 +1381,21 @@ def ensure_direction_naming():
     if not objs:
         return False
 
+    # ① 先认出「真正的老工程对象」：还没打标记、且名字是旧前缀。
+    #    必须在补标记之前判定 —— 否则用户自己把某个方向改名叫 `CTRL_发射方向`
+    #    也会被当成老工程强制改名（改名权要归用户）。
+    legacy = [ob for ob in objs
+              if not ob.get(DIR_FLAG)
+              and (ob.name == DIRECTION or ob.name.startswith(DIRECTION + "."))]
+
     touched = 0
-    # ① 补标记（复制出来的对象已带，不会重复加）
+    # ② 补标记（复制出来的对象已带，不会重复加）
     for ob in objs:
         if not ob.get(DIR_FLAG):
             ob[DIR_FLAG] = True
             touched += 1
 
-    # ② 旧名 → 方向_N。先统一改成临时名，避免互相撞名
-    legacy = [ob for ob in objs
-              if ob.name == DIRECTION or ob.name.startswith(DIRECTION + ".")]
+    # ③ 老工程的旧名 → 方向_N。先统一改成临时名，避免互相撞名
     legacy.sort(key=lambda o: (o.name != DIRECTION, o.name))
     if legacy:
         for i, ob in enumerate(legacy, 1):
@@ -1520,13 +1525,19 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
             dup.parent = mapping[old.parent]
             dup.matrix_parent_inverse = old.matrix_parent_inverse.copy()
 
-    # 修改器指向新节点组
+    # 修改器指向新节点组，并给副本独立的烘焙目录（否则两套缓存写在同一处）
     for dup in new_objs:
         for m in dup.modifiers:
             if getattr(m, "node_group", None) == src_ng:
                 m.node_group = new_ng
+                try:
+                    m.bake_directory = "//bakes/%s" % new_ng.name
+                except Exception:
+                    pass
 
-    # 节点组内对象引用重指
+    # 节点组内对象引用重指：① Object Info 节点；② 组节点的 OBJECT 类型 socket。
+    # ②很容易漏 —— 比如「物体实例化」的「物体」是 socket 而不是 Object Info，
+    # 漏了副本就会继续用原件的小球（移动原件会带歪副本）。
     for n in new_ng.nodes:
         if n.bl_idname == "GeometryNodeObjectInfo":
             try:
@@ -1535,6 +1546,47 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
                 continue
             if cur in mapping:
                 n.inputs[0].default_value = mapping[cur]
+        elif n.bl_idname == "GeometryNodeGroup":
+            for sock in n.inputs:
+                if getattr(sock, "type", None) != 'OBJECT':
+                    continue
+                try:
+                    cur = sock.default_value
+                except Exception:
+                    continue
+                if cur in mapping:
+                    sock.default_value = mapping[cur]
+
+    # 带驱动的子组必须单独 copy 一份：否则副本的「整体放慢」等参数仍写在
+    # 原件控制器上，两套会联动（子组是共享的数据块，copy 对象不会自动复制它）。
+    copied_sub = {}
+    for n in new_ng.nodes:
+        if n.bl_idname != "GeometryNodeGroup" or n.node_tree is None:
+            continue
+        sub = n.node_tree
+        if sub in copied_sub:
+            n.node_tree = copied_sub[sub]
+            continue
+        if not (sub.animation_data and sub.animation_data.drivers):
+            continue  # 无驱动，共享即可
+        dup_sub = sub.copy()
+        dup_sub.name = sub.name + "_副本"
+        copied_sub[sub] = dup_sub
+        n.node_tree = dup_sub
+        for fc in dup_sub.animation_data.drivers:
+            for v in fc.driver.variables:
+                for t in v.targets:
+                    try:
+                        if t.id is not None and t.id in mapping:
+                            t.id = mapping[t.id]
+                    except Exception:
+                        pass
+            try:
+                fc.driver.expression = fc.driver.expression
+                fc.update()
+            except Exception:
+                pass
+        log("子组已复制：%s → %s" % (sub.name, dup_sub.name))
 
     # 驱动目标重指
     if new_ng.animation_data:

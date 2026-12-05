@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 11),
+    "version": (2, 5, 12),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -89,7 +89,8 @@ MD_PREFIX = "多向."
 # 各页要画的参数表。面板页**按名字引用这两个常量**，别写 GROUPS[-1] 之类的下标 ——
 # v2.5.5 往 GROUPS 末尾追加「力场」组后，_page_region 的 GROUPS[-1] 就指到了力场，
 # 显示区域页的杀死强度/噪波被顶掉（v2.5.7 修）。加组/调顺序都不会再影响页面。
-BOUNDARY_ITEMS = [("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
+BOUNDARY_ITEMS = [("边界_整体强度", "整体强度"),
+                  ("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
                   ("边界_噪波强度", "噪波强度"), ("边界_噪波缩放", "噪波缩放")]
 FORCE_ITEMS = [(WIND_KEY, "风力"), (WIND_RANGE_KEY, "风力范围"),
                (RADIAL_KEY, "径向力"), (RADIAL_RANGE_KEY, "径向范围")]
@@ -149,6 +150,10 @@ SCALE_KEY = "运动_时间缩放"
 SCALE_NODE = "缩放系数"
 GROUP_INNER = "简易粒子系统"  # 系数节点在子组里，驱动要挂在子组上
 
+# 边界「整体强度」：总乘数，乘在「杀死距离」上。杀死距离是内收与噪波项的共同乘数，
+# 所以一个参数就能把两者一起放大/缩小，不用分别调。默认 1.0 = 与原行为完全等价。
+BOOST_KEY = "边界_整体强度"
+
 # 速度系数的自定义属性 UI 元数据。原本没设，Blender 给的是 ±3.4e38 软范围，
 # 滑块根本没法拖。这里只限「非正」（min=1e-6），上限放到 1e6 让手输任意正数；
 # soft_max 只影响滑块拖动范围，不影响直接输入的值。
@@ -161,7 +166,7 @@ SCALE_UI = {
 
 # 驱动表达式里除主变量外还需要注入的变量（名字 → 控制器属性）
 # 目前只有密度用到 scale：发射量随时间缩放一起变，避免慢放堆积
-EXTRA_DRIVER_VARS = {"scale": SCALE_KEY}
+EXTRA_DRIVER_VARS = {"scale": SCALE_KEY, "boost": BOOST_KEY}
 
 # ---- 边界内收 + 噪波（v2.5.4）----
 # 原链路：区域淡出 = clamp(1 - k*外部距离, 0, 1)。区域内外部距离恒为 0，
@@ -194,6 +199,11 @@ BOUNDARY_UI = {
         "min": 0.0, "max": 1000.0, "soft_min": 0.0, "soft_max": 50.0,
         "step": 0.1, "precision": 1, "default": 5.0,
         "description": "噪波缩放：数值越大噪波越密（空间频率越高），0=全场恒定",
+    },
+    BOOST_KEY: {
+        "min": 0.0, "max": 10.0, "soft_min": 0.0, "soft_max": 5.0,
+        "step": 0.1, "precision": 2, "default": 1.0,
+        "description": "整体强度：总乘数，同时放大杀死距离（内收与噪波的力度一起变）；1=原样、2=翻倍、0=关闭边界裁切",
     },
 }
 
@@ -250,7 +260,8 @@ DRIVER_SPECS = (
     ("形状_最大尺寸", 'nodes["尺寸映射"].inputs[4].default_value', "val", "val"),
     ("形状_随机种子", 'nodes["速度随机"].inputs[3].default_value', "v", "v + 73"),
     ("运动_随机初速度", 'nodes["随机速度幅度"].inputs[3].default_value', "v", "v"),
-    ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v"),
+    # 乘 boost：整体强度直接放大杀死距离，内收与噪波幅度同步跟着变
+    ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v * boost"),
     (SCALE_KEY, 'nodes["缩放系数"].outputs[0].default_value', "v", "v", GROUP_INNER),
 ) + BOUNDARY_DRIVER_SPECS + FORCE_DRIVER_SPECS
 
@@ -262,6 +273,7 @@ DEFAULT_PARAMS = {
     "形状_最大尺寸": 0.01,
     "运动_初速度": 1.0,
     "运动_随机初速度": 0.2,
+    BOOST_KEY: 1.0,
     "边界_杀死强度": 1.22,
     INWARD_KEY: 0.0,
     NOISE_AMP_KEY: 0.0,
@@ -852,7 +864,8 @@ def ensure_migrations():
     加参数组时就容易漏掉覆盖 —— v2.5.7 的页面错位正是这种"顺手塞"的连带后果。
     """
     for fn in (ensure_damping_param, ensure_scale_ui, ensure_emit_scale,
-               ensure_boundary_noise, ensure_force_field, ensure_multi_direction):
+               ensure_boundary_noise, ensure_boundary_boost,
+               ensure_force_field, ensure_multi_direction):
         try:
             fn()
         except Exception as ex:
@@ -951,6 +964,48 @@ def ensure_boundary_noise():
         pass
     log("边界内收/噪波链路已迁移（默认 0/0/5，画面不变）")
     return True
+
+
+def ensure_boundary_boost():
+    """旧工程迁移：把「整体强度」接进杀死距离的驱动。
+
+    杀死距离 = 1/k 是内收与噪波项的共同乘数 ⇒ 一个总乘数就能整体加强/削弱，
+    不用分别调「杀死强度 / 内收 / 噪波强度」。
+
+    幂等：属性已建好且驱动已含 boost 就直接返回（定时器每 0.5 秒会调）。
+    顺序很关键：**先建属性再改驱动**——驱动先引用 boost 而属性还不存在时，
+    求值会当成 0 ⇒ 杀死距离 0 ⇒ 边界裁切失效、粒子全跑出来。
+    """
+    c, ng = ctrl(), node_group()
+    if not c or not ng:
+        return False
+    if socket_of(DAMP_NAME, ng) is None:
+        return False  # 不是本插件建的树，别乱动
+
+    # ① 属性与 UI 元数据（幂等；已存在时只校正元数据，不覆盖用户调过的值）
+    _set_prop_ui(c, BOOST_KEY, BOUNDARY_UI[BOOST_KEY])
+
+    # ② 驱动：找到杀死距离那条，补 boost 变量并改写表达式
+    ad = ng.animation_data
+    if not ad:
+        return False
+    path = 'nodes["杀死距离"].inputs[1].default_value'
+    for fc in ad.drivers:
+        if fc.data_path != path:
+            continue
+        d = fc.driver
+        if "boost" in [v.name for v in d.variables]:
+            return True
+        ev = d.variables.new()
+        ev.name = "boost"
+        ev.type = "SINGLE_PROP"
+        ev.targets[0].id = c
+        ev.targets[0].data_path = '["%s"]' % BOOST_KEY
+        base = d.expression.strip() or "v"
+        d.expression = "%s * boost" % base
+        log("整体强度已接入：杀死距离 × boost（%s）" % d.expression)
+        return True
+    return False
 
 
 def _ensure_range_balls():
@@ -3559,7 +3614,8 @@ def _page_region(layout, ob, c):
     box = layout.box()
     box.label(text="边界")
     _draw_params(box.column(align=True), c, BOUNDARY_ITEMS)
-    layout.label(text="杀死强度只管区域外；区内粒子靠「向内收」多杀", icon='INFO')
+    layout.label(text="整体强度 = 总乘数：不够就直接加大，内收与噪波一起变强", icon='INFO')
+    layout.label(text="杀死强度只管区域外；区内粒子靠「向内收」多杀", icon='BLANK1')
     box = layout.box()
     box.label(text="噪波边界")
     box.label(text="强度把杀死线变成起伏面；缩放越大噪波越密", icon='BLANK1')

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 17),
+    "version": (2, 5, 18),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -50,6 +50,7 @@ DIRECTION = "CTRL_发射方向"        # 旧名：仅用于识别未迁移的老
 DIR_PREFIX = "方向_"               # 新命名：方向_1 / 方向_2 …
 DIR_FLAG = "发射方向"              # 布尔标记：Shift+D 复制会连属性一起带过去
 ANCHOR_NAME = "方向锚点"           # 方向原点（可移动 Empty；整体移动时方向不变）
+SYSTEM_ROOT = "粒子系统_根"          # 整包根：所有对象挂在它下面，方便整体选择/移动/复制
 REGION = "CTRL_显示区域"
 
 # 节点组里承载引用对象的节点名
@@ -1397,6 +1398,19 @@ def ensure_direction_naming():
         touched += len(legacy)
         log("方向空已改名：%s" % " / ".join(o.name for o in legacy))
 
+    # ③ 规范化命名：方向_1 / 方向_2 / …（清掉改名时撞出来的 .001 后缀）
+    ordered = [o for o in bpy.data.objects
+               if o.type == 'EMPTY' and o.get(DIR_FLAG) and o.name != ANCHOR_NAME]
+    ordered.sort(key=lambda o: o.name)
+    want = ["%s%d" % (DIR_PREFIX, i) for i in range(1, len(ordered) + 1)]
+    if ordered and [o.name for o in ordered] != want:
+        for i, o in enumerate(ordered, 1):
+            o.name = "__norm_dir_%03d" % i
+        for i, o in enumerate(ordered, 1):
+            o.name = "%s%d" % (DIR_PREFIX, i)
+        touched += len(ordered)
+        log("方向空命名已规范：%s" % " / ".join(want))
+
     if touched:
         try:
             ob = ctrl()
@@ -1408,6 +1422,162 @@ def ensure_direction_naming():
         except Exception:
             pass
     return True
+
+
+def _system_members(include_root=True):
+    """粒子系统包含的全部对象（可用于整体选择 / 复制 / 移动）。"""
+    out = []
+    if include_root:
+        r = bpy.data.objects.get(SYSTEM_ROOT)
+        if r is not None:
+            out.append(r)
+    for n in (CTRL_NAME, EMITTER, REGION, CARRIER_NAME, BALL_OBJ,
+              ANCHOR_NAME, RANGE_WIND_NAME, RANGE_RADIAL_NAME):
+        ob = bpy.data.objects.get(n)
+        if ob is not None and ob not in out:
+            out.append(ob)
+    for ob in _direction_objects():
+        if ob not in out:
+            out.append(ob)
+    return out
+
+
+def ensure_system_root():
+    """把所有系统对象挂到一个根 Empty（`粒子系统_根`）下。
+
+    根固定在原点、不带变换，所以父级化不改变任何现有画面；
+    之后「选中根」就等于选中整套，移动 / 复制都方便。
+    已有父级的对象（范围球挂在方向空下）保持原样。
+    """
+    c = coll()
+    if c is None:
+        return False
+    root = bpy.data.objects.get(SYSTEM_ROOT)
+    if root is None:
+        root = bpy.data.objects.new(SYSTEM_ROOT, None)
+        root.empty_display_type = 'PLAIN_AXES'
+        root.empty_display_size = 2.5
+        c.objects.link(root)
+    changed = 0
+    for ob in _system_members(include_root=False):
+        if ob is root or ob.parent is not None:
+            continue
+        mw = ob.matrix_world.copy()
+        ob.parent = root
+        ob.matrix_parent_inverse = root.matrix_world.inverted()
+        ob.matrix_world = mw
+        changed += 1
+    if changed:
+        log("粒子系统已整理：%d 个对象挂到「%s」下" % (changed, SYSTEM_ROOT))
+    return True
+
+
+def duplicate_system(offset=(0.0, 0.0, 0.0)):
+    """整体复制一套**独立**的粒子系统。
+
+    直接用 Shift+D 复制不行：修改器会共享同一个节点组、节点里的 Object Info
+    仍指向原来那批对象、属性驱动也指向原来的控制器 —— 两套会互相联动。
+
+    这里做完整复制：
+      ① 节点组单独 copy 一份，载体的修改器改指新组；
+      ② 所有对象（含网格数据）各 copy 一份；
+      ③ 新节点组里所有 Object Info 的对象引用按映射重指；
+      ④ 所有驱动的 target.id 按映射重指（并强制重新解析）；
+      ⑤ 父级关系重建，整体按 offset 平移。
+
+    返回 (ok, 消息, 新根对象名)。
+    """
+    import mathutils
+
+    ensure_system_root()
+    ensure_migrations()
+    src_ng = node_group()
+    if src_ng is None:
+        return False, "找不到 %s" % NG_NAME, None
+
+    members = _system_members(include_root=True)
+    if not members:
+        return False, "没有可复制的对象", None
+
+    new_ng = src_ng.copy()
+    new_ng.name = NG_NAME + "_副本"
+
+    mapping = {}
+    new_objs = []
+    for ob in members:
+        dup = ob.copy()
+        if ob.data is not None and hasattr(ob.data, "copy"):
+            try:
+                dup.data = ob.data.copy()
+            except Exception:
+                pass
+        for col in ob.users_collection:
+            col.objects.link(dup)
+        mapping[ob] = dup
+        new_objs.append(dup)
+
+    # 父级关系
+    for old, dup in mapping.items():
+        if old.parent in mapping:
+            dup.parent = mapping[old.parent]
+            dup.matrix_parent_inverse = old.matrix_parent_inverse.copy()
+
+    # 修改器指向新节点组
+    for dup in new_objs:
+        for m in dup.modifiers:
+            if getattr(m, "node_group", None) == src_ng:
+                m.node_group = new_ng
+
+    # 节点组内对象引用重指
+    for n in new_ng.nodes:
+        if n.bl_idname == "GeometryNodeObjectInfo":
+            try:
+                cur = n.inputs[0].default_value
+            except Exception:
+                continue
+            if cur in mapping:
+                n.inputs[0].default_value = mapping[cur]
+
+    # 驱动目标重指
+    if new_ng.animation_data:
+        for fc in new_ng.animation_data.drivers:
+            for v in fc.driver.variables:
+                for t in v.targets:
+                    try:
+                        if t.id is not None and t.id in mapping:
+                            t.id = mapping[t.id]
+                    except Exception:
+                        pass
+            try:
+                fc.driver.expression = fc.driver.expression
+                fc.update()
+            except Exception:
+                pass
+
+    # 整体平移（只动根，子级跟着走）
+    new_root = mapping.get(bpy.data.objects.get(SYSTEM_ROOT))
+    if new_root is not None:
+        new_root.location = (new_root.location[0] + offset[0],
+                             new_root.location[1] + offset[1],
+                             new_root.location[2] + offset[2])
+        new_root.name = SYSTEM_ROOT + "_副本"
+    else:
+        for dup in new_objs:
+            dup.location = (dup.location[0] + offset[0],
+                            dup.location[1] + offset[1],
+                            dup.location[2] + offset[2])
+
+    # 让新组的多方向链路按新名字重建
+    new_ng["多方向_对象"] = ""
+
+    try:
+        new_ng.update_tag()
+        bpy.context.view_layer.update()
+    except Exception:
+        pass
+
+    log("已复制整套粒子系统：%d 个对象，节点组「%s」" % (len(new_objs), new_ng.name))
+    return True, "已复制 %d 个对象" % len(new_objs), (new_root.name if new_root else None)
 
 
 def ensure_direction_anchor():
@@ -3426,6 +3596,43 @@ def add_control(kind, name=None):
 
 
 # ---------------- 操作符 ----------------
+class CPC_OT_assemble(bpy.types.Operator):
+    """把所有粒子系统对象挂到「粒子系统_根」下，方便整体选择/移动"""
+    bl_idname = "cpc.assemble_system"
+    bl_label = "整理为整体"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ok = ensure_system_root()
+        if not ok:
+            return {'CANCELLED'}
+        n = len(_system_members(include_root=False))
+        self.report({'INFO'}, "已整理 %d 个对象到「%s」" % (n, SYSTEM_ROOT))
+        return {'FINISHED'}
+
+
+class CPC_OT_duplicate_system(bpy.types.Operator):
+    """整体复制一套独立的粒子系统（独立节点组 + 重绑定全部引用）"""
+    bl_idname = "cpc.duplicate_system"
+    bl_label = "整体复制粒子系统"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ok, msg, root = duplicate_system((0.0, 0.0, 0.0))
+        if not ok:
+            self.report({'ERROR'}, msg)
+            return {'CANCELLED'}
+        if root:
+            new_root = bpy.data.objects.get(root)
+            if new_root:
+                for o in bpy.context.selected_objects:
+                    o.select_set(False)
+                new_root.select_set(True)
+                bpy.context.view_layer.objects.active = new_root
+        self.report({'INFO'}, msg + "，可整体拖走新的「%s」" % (root or SYSTEM_ROOT))
+        return {'FINISHED'}
+
+
 class CPC_OT_set_emit_mode(bpy.types.Operator):
     bl_idname = "cpc.set_emit_mode"
     bl_label = "发射模式"
@@ -3862,6 +4069,14 @@ def _page_ctrl(layout, ob, c):
             box.label(text=title)
             _draw_params(box.column(align=True), c, items)
 
+    box = layout.box()
+    box.label(text="整套系统", icon='OUTLINER_OB_EMPTY')
+    row = box.row(align=True)
+    row.operator("cpc.assemble_system", text="整理为整体")
+    row.operator("cpc.duplicate_system", text="整体复制")
+    box.label(text="整理后选「%s」= 选中整套，可整体移动" % SYSTEM_ROOT, icon='INFO')
+    box.label(text="整体复制会同时复制节点组并重绑引用，两套互不影响", icon='BLANK1')
+
 
 def _page_emitter(layout, ob, c):
     layout.label(text="发射体：%s" % ob.name, icon='MESH_CIRCLE')
@@ -4052,7 +4267,9 @@ class CPC_PT_params(bpy.types.Panel):
             layout.label(text="请选中 CTRL_ 开头的控制物件")
 
 
-_CLASSES = (CPC_OT_set_time_scale,
+_CLASSES = (
+    CPC_OT_assemble,
+    CPC_OT_duplicate_system,CPC_OT_set_time_scale,
            CPC_OT_set_layout, CPC_OT_set_emit_mode,
            CPC_MT_emit_mode,
            CPC_OT_build_system,

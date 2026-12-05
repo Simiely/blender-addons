@@ -28,7 +28,11 @@ related: []
 | `docs.architecture` | [关掉预览再打开，调好的外观又被重置了](../问题记录/预览记忆-保存顺序与优先级.md) | applies-to（反向：has-pitfall；来自 applies_to 字段） | `docs/问题记录/预览记忆-保存顺序与优先级.md` |
 | `docs.architecture` | [打开预览时套用预设，把用户的原始值永久覆盖了](../问题记录/预览预设-快照顺序.md) | applies-to（反向：has-pitfall；来自 applies_to 字段） | `docs/问题记录/预览预设-快照顺序.md` |
 | `docs.architecture` | [面板上的「抗锯齿」，别的参数能记住，它记住不了](../问题记录/外观参数-分散在两个Struct上.md) | applies-to（反向：has-pitfall；来自 applies_to 字段） | `docs/问题记录/外观参数-分散在两个Struct上.md` |
+| `docs.architecture` | [定时器里 unlink/link 集合成员，让视口粒子每 0.5 秒跳一次](../问题记录/定时器里unlink-link让视口粒子跳动.md) | applies-to（反向：has-pitfall；来自 applies_to 字段） | `docs/问题记录/定时器里unlink-link让视口粒子跳动.md` |
+| `docs.experience-summary` | [用 PNG 文件哈希判断渲染稳定性，导致一连串错误结论](../问题记录/PNG哈希误判渲染稳定性.md) | applies-to（反向：has-pitfall；来自 applies_to 字段） | `docs/问题记录/PNG哈希误判渲染稳定性.md` |
+| `docs.experience-summary` | [定时器里 unlink/link 集合成员，让视口粒子每 0.5 秒跳一次](../问题记录/定时器里unlink-link让视口粒子跳动.md) | applies-to（反向：has-pitfall；来自 applies_to 字段） | `docs/问题记录/定时器里unlink-link让视口粒子跳动.md` |
 | `docs.knowledge-summary` | [经验总结 · Blender 插件失败模式与做法](../经验总结.md) | see-also | `docs/经验总结.md` |
+| `pitfall.png-hash-render-stability` | [定时器里 unlink/link 集合成员，让视口粒子每 0.5 秒跳一次](../问题记录/定时器里unlink-link让视口粒子跳动.md) | see-also | `docs/问题记录/定时器里unlink-link让视口粒子跳动.md` |
 | `pitfall.preview-restore-order` | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | see-also | `docs/问题记录/预览还原-枚举属性丢失.md` |
 | `pitfall.preview-snapshot-order` | [关掉预览再打开，调好的外观又被重置了](../问题记录/预览记忆-保存顺序与优先级.md) | see-also | `docs/问题记录/预览记忆-保存顺序与优先级.md` |
 | `pitfall.shading-antialiasing` | [换了 cavity 类型，预设值就跳回旧数字](../问题记录/腔体-两组系数预设.md) | see-also | `docs/问题记录/腔体-两组系数预设.md` |

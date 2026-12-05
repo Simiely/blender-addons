@@ -22,6 +22,7 @@ related: []
 
 | 页面 | kind | status | owner | tier | source |
 |---|---|---|---|---|---|
+| [Cherrivalier 粒子控制台 · 使用方案](../Cherrivalier粒子控制台使用方案.md) | note | active | @simiely | normal | `addons/cherrivalier_particle_panel.py` |
 | [知识总结 · Blender 插件技术事实与不变量](../知识总结.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 
 ### explanation
@@ -42,9 +43,11 @@ related: []
 | 坑 | severity | 症状 | applies_to | status |
 |---|---|---|---|---|
 | [插件装好了，偏好设置里却找不到](../问题记录/插件扫描不到-bl_info空行.md) | high | 插件文件已经放进 addons 目录，但偏好设置里完全找不到；addon_utils.enable() 却可能仍返回成功。 | `docs.architecture` | resolved |
+| [用 PNG 文件哈希判断渲染稳定性，导致一连串错误结论](../问题记录/PNG哈希误判渲染稳定性.md) | high | 同一帧连续渲染 3 次，PNG 文件 SHA256 全部不同，据此判定『渲染不稳定』，并进一步推导出 Blender 缺陷、需要固化几何等错误结论。 | `docs.experience-summary` | resolved |
 | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | high | 关掉实时预览后，光照/颜色等枚举属性停在预览状态，数值/布尔属性正常回退。 | `docs.architecture` | resolved |
 | [关掉预览再打开，调好的外观又被重置了](../问题记录/预览记忆-保存顺序与优先级.md) | high | 用户在预览里调好外观，关掉再打开又回到出厂预设 0.3，两次调整都被冲掉。 | `docs.architecture` | resolved |
 | [打开预览时套用预设，把用户的原始值永久覆盖了](../问题记录/预览预设-快照顺序.md) | high | 打开预览自动套预设后，关掉预览无法恢复用户原来的腔体值，原值被永久覆盖。 | `docs.architecture` | resolved |
+| [定时器里 unlink/link 集合成员，让视口粒子每 0.5 秒跳一次](../问题记录/定时器里unlink-link让视口粒子跳动.md) | high | 视口停在帧 86 不动，粒子仍每 0.5 秒跳一次；渲染或脚本强制求值却完全稳定。 | `docs.architecture`, `docs.experience-summary` | resolved |
 | [换了 cavity 类型，预设值就跳回旧数字](../问题记录/腔体-两组系数预设.md) | medium | 从世界腔体切到屏幕腔体时，面板上的脊/谷系数跳回旧值，不是刚套用的预设值。 | `docs.architecture` | resolved |
 | [面板 draw 里写场景属性，每次重绘刷一条 AttributeError](../问题记录/绘制上下文写ID.md) | medium | 打开预览仍开着的 .blend 后，面板每次重绘都刷 AttributeError: Writing to ID classes in this context is not allowed，状态也纠正不回来。 | `docs.architecture` | resolved |
 | [无头测试断言浮点属性永远失败](../问题记录/无头测试-浮点断言.md) | medium | 无头测试给 RNA FLOAT 属性赋 0.4 后断言等于 0.4，稳定失败，实际读到 0.4000000059604645。 | `docs.architecture` | resolved |
@@ -56,6 +59,7 @@ related: []
 | id | 标题 | type | kind | status |
 |---|---|---|---|---|
 | `docs.architecture` | [架构说明 · 工作台快渲](../架构.md) | explanation | note | active |
+| `docs.cherrivalier-guide` | [Cherrivalier 粒子控制台 · 使用方案](../Cherrivalier粒子控制台使用方案.md) | reference | note | active |
 | `docs.experience-summary` | [经验总结 · Blender 插件失败模式与做法](../经验总结.md) | explanation | note | active |
 | `docs.knowledge-summary` | [知识总结 · Blender 插件技术事实与不变量](../知识总结.md) | reference | note | active |
 | `docs.tech-debt` | [技术债与重构计划 · workbench_quick_render](../技术债与重构计划.md) | explanation | report | active |
@@ -64,7 +68,9 @@ related: []
 | `pitfall.draw-write-id` | [面板 draw 里写场景属性，每次重绘刷一条 AttributeError](../问题记录/绘制上下文写ID.md) | explanation | pitfall | resolved |
 | `pitfall.headless-float-assert` | [无头测试断言浮点属性永远失败](../问题记录/无头测试-浮点断言.md) | explanation | pitfall | resolved |
 | `pitfall.headless-viewport` | [无头 -b 模式下能不能测视口相关的功能](../问题记录/无头-视口可测性.md) | explanation | pitfall | resolved |
+| `pitfall.png-hash-render-stability` | [用 PNG 文件哈希判断渲染稳定性，导致一连串错误结论](../问题记录/PNG哈希误判渲染稳定性.md) | explanation | pitfall | resolved |
 | `pitfall.preview-enum-restore` | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | explanation | pitfall | resolved |
 | `pitfall.preview-restore-order` | [关掉预览再打开，调好的外观又被重置了](../问题记录/预览记忆-保存顺序与优先级.md) | explanation | pitfall | resolved |
 | `pitfall.preview-snapshot-order` | [打开预览时套用预设，把用户的原始值永久覆盖了](../问题记录/预览预设-快照顺序.md) | explanation | pitfall | resolved |
 | `pitfall.shading-antialiasing` | [面板上的「抗锯齿」，别的参数能记住，它记住不了](../问题记录/外观参数-分散在两个Struct上.md) | explanation | pitfall | resolved |
+| `pitfall.timer-unlink-link-sim-cache` | [定时器里 unlink/link 集合成员，让视口粒子每 0.5 秒跳一次](../问题记录/定时器里unlink-link让视口粒子跳动.md) | explanation | pitfall | resolved |

@@ -1,3 +1,18 @@
+---
+id: "docs.cherrivalier-guide"
+title: "Cherrivalier 粒子控制台 · 使用方案"
+summary: "v4.8 使用方案：第 0 节为当前面板速查（插件 v2.5.11），第 1 节起为底层节点参考。"
+type: "reference"
+kind: "note"
+status: "active"
+owner: "@simiely"
+topics: ["development"]
+source_type: "doc"
+source: "addons/cherrivalier_particle_panel.py"
+last_reviewed: "2026-12-05"
+related: []
+---
+
 # Cherrivalier 粒子控制台 · 使用方案
 
 > 版本 v4.8 · 适配 Blender 5.3 · 更新于 2026-12-05

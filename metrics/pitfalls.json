@@ -52,5 +52,17 @@
     "adopted": 0,
     "incidents": 0,
     "false_positives": 0
+  },
+  "pitfall.timer-unlink-link-sim-cache": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
+  },
+  "pitfall.png-hash-render-stability": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
   }
 }

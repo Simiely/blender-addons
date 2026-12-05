@@ -4,6 +4,19 @@
 
 ---
 
+## cherrivalier_particle_panel v2.5.11-fix（2026-12-05）
+
+**修复视口粒子每 0.5 秒跳动。**
+
+- **根因**：`_damp_auto` 定时器每 0.5s 调 `_ensure_range_balls()`，后者无条件把
+  两个可视化范围球 unlink 再 link（即使已在目标集合）。集合成员变动让 Simulation Zone
+  缓存被标记脏、反复重算。
+- **修复**：unlink/link 外加 `if list(ob.users_collection) != [c]` 守卫，恢复幂等。
+- **定位**：控制变量两步确认——注销定时器不跳；恢复定时器但只去掉这段不跳。
+- 语法校验通过；本地 Blender 5.3 视口实测不再跳。
+
+---
+
 ## 文档整理（2026-12-05）
 
 - **`docs/Cherrivalier粒子控制台使用方案.md` 首次进仓**：此前只存在于本地工作区。

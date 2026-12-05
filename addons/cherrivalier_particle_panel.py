@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 22),
+    "version": (2, 5, 23),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -52,6 +52,10 @@ DIR_FLAG = "发射方向"              # 布尔标记：Shift+D 复制会连属�
 DIR_PRIMARY = "发射方向_主"         # 主方向标记：决定谁是力场中心；改名不影响
 ANCHOR_NAME = "方向锚点"           # 方向原点（可移动 Empty；整体移动时方向不变）
 SYSTEM_ROOT = "粒子系统_根"          # 整包根：所有对象挂在它下面，方便整体选择/移动/复制
+SYSTEM_ROOT_FLAG = "系统根"          # 根的标记：禁用时根名会加「[关] 」前缀，不能靠名字找
+DISABLED_TAG = "[关] "               # 禁用前缀：Outliner 与视口都能一眼看到
+COLOR_OFF = (0.85, 0.22, 0.18, 1.0)  # 禁用时对象颜色（Outliner 颜色列 / 视口线框）
+COLOR_ON = (1.0, 1.0, 1.0, 1.0)
 REGION = "CTRL_显示区域"
 
 # 节点组里承载引用对象的节点名
@@ -1431,7 +1435,7 @@ def _system_members(include_root=True):
     """粒子系统包含的全部对象（可用于整体选择 / 复制 / 移动）。"""
     out = []
     if include_root:
-        r = bpy.data.objects.get(SYSTEM_ROOT)
+        r = _find_root()
         if r is not None:
             out.append(r)
     for n in (CTRL_NAME, EMITTER, REGION, CARRIER_NAME, BALL_OBJ,
@@ -1445,6 +1449,77 @@ def _system_members(include_root=True):
     return out
 
 
+def _find_root():
+    """找整包根：优先按自定义标记，名字只是兜底（禁用时名字会带前缀）。"""
+    for ob in bpy.data.objects:
+        if ob.get(SYSTEM_ROOT_FLAG):
+            return ob
+    return bpy.data.objects.get(SYSTEM_ROOT)
+
+
+def _members_of_system(ctrl_ob=None):
+    """同一套系统的全部对象：从根往下递归收集。"""
+    co = ctrl_ob if ctrl_ob is not None else ctrl()
+    if co is None:
+        return []
+    root = co.parent or _find_root()
+    if root is None:
+        return [co]
+    out = [root]
+    stack = list(root.children)
+    while stack:
+        o = stack.pop()
+        out.append(o)
+        stack.extend(o.children)
+    return out
+
+
+def _apply_disabled_look(members, disabled):
+    """禁用/启用时的视觉反馈。
+
+    · 对象颜色：禁用标红（Outliner 颜色列 / 视口线框）
+    · hide_render：禁用时不参与渲染，避免发射体、区域这些辅助网格出图
+      （原始状态记在自定义属性里，启用时还原 —— 小球本来就是 hide_render=True）
+    · 根名字加/去「[关] 」前缀：Outliner 和视口里最直观的一条
+    """
+    prop = "禁用前hide_render"
+    prop_col = "禁用前color"
+    for o in members:
+        # 颜色：必须记录原值再还原 —— 插件给不同对象配了颜色编码
+        # （方向空绿、小球橙、控制器蓝…），直接设回白色会把这些编码抹掉
+        try:
+            if disabled:
+                if prop_col not in o.keys():
+                    o[prop_col] = list(o.color)
+                o.color = COLOR_OFF
+            elif prop_col in o.keys():
+                c0 = o[prop_col]
+                o.color = (float(c0[0]), float(c0[1]), float(c0[2]), float(c0[3]))
+                del o[prop_col]
+        except Exception:
+            pass
+        try:
+            if disabled:
+                if prop not in o.keys():
+                    o[prop] = bool(o.hide_render)
+                o.hide_render = True
+            elif prop in o.keys():
+                o.hide_render = bool(o[prop])
+                del o[prop]
+        except Exception:
+            pass
+    root = _find_root()
+    if root is not None:
+        try:
+            nm = root.name
+            if disabled and not nm.startswith(DISABLED_TAG):
+                root.name = DISABLED_TAG + nm
+            elif not disabled and nm.startswith(DISABLED_TAG):
+                root.name = nm[len(DISABLED_TAG):]
+        except Exception:
+            pass
+
+
 def ensure_system_root():
     """把所有系统对象挂到一个根 Empty（`粒子系统_根`）下。
 
@@ -1455,12 +1530,14 @@ def ensure_system_root():
     c = coll()
     if c is None:
         return False
-    root = bpy.data.objects.get(SYSTEM_ROOT)
+    root = _find_root()
     if root is None:
         root = bpy.data.objects.new(SYSTEM_ROOT, None)
         root.empty_display_type = 'PLAIN_AXES'
         root.empty_display_size = 2.5
         c.objects.link(root)
+    if not root.get(SYSTEM_ROOT_FLAG):
+        root[SYSTEM_ROOT_FLAG] = True
     changed = 0
     for ob in _system_members(include_root=False):
         if ob is root or ob.parent is not None:
@@ -1529,12 +1606,22 @@ def system_enabled(ctrl_ob=None):
 
 
 def set_system_enabled(flag, ctrl_ob=None):
-    """启用 / 禁用整套系统。禁用后修改器不再求值，完全不占计算资源。"""
-    ob, m = _carrier_of(ctrl_ob if ctrl_ob is not None else ctrl())
+    """启用 / 禁用整套系统。
+
+    禁用后修改器不再求值（完全不占计算资源），同时：
+      对象颜色标红、参与渲染的辅助网格隐藏、根名字加「[关] 」前缀 ——
+      Outliner 和视口里都能一眼看出这套是关的。
+    """
+    co = ctrl_ob if ctrl_ob is not None else ctrl()
+    ob, m = _carrier_of(co)
     if m is None:
         return None
     m.show_viewport = bool(flag)
     m.show_render = bool(flag)
+    try:
+        _apply_disabled_look(_members_of_system(co), not flag)
+    except Exception as ex:
+        log("禁用视觉反馈失败:", ex)
     try:
         bpy.context.view_layer.update()
     except Exception:
@@ -1672,7 +1759,7 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
                 pass
 
     # 整体平移（只动根，子级跟着走）
-    new_root = mapping.get(bpy.data.objects.get(SYSTEM_ROOT))
+    new_root = mapping.get(_find_root())
     if new_root is not None:
         new_root.location = (new_root.location[0] + offset[0],
                              new_root.location[1] + offset[1],
@@ -3745,6 +3832,32 @@ class CPC_OT_toggle_all_systems(bpy.types.Operator):
             m.show_viewport = self.enable
             m.show_render = self.enable
             n += 1
+        # 视觉反馈：每套系统按各自的根/成员分别处理
+        by_ctrl = {}
+        for ob, m in _system_carriers():
+            ng = m.node_group
+            co = None
+            if ng and ng.animation_data:
+                for fc in ng.animation_data.drivers:
+                    for v in fc.driver.variables:
+                        for t in v.targets:
+                            try:
+                                if t.id is not None and t.id.name.startswith(CTRL_NAME):
+                                    co = t.id
+                                    break
+                            except Exception:
+                                pass
+                        if co:
+                            break
+                    if co:
+                        break
+            if co is not None and co.name not in by_ctrl:
+                by_ctrl[co.name] = co
+        for co in by_ctrl.values():
+            try:
+                _apply_disabled_look(_members_of_system(co), not self.enable)
+            except Exception:
+                pass
         try:
             bpy.context.view_layer.update()
         except Exception:
@@ -4249,7 +4362,11 @@ def _page_ctrl(layout, ob, c):
     op = row.operator("cpc.toggle_all_systems", text="全部禁用")
     op.enable = False
 
-    box.label(text="禁用后该套完全不计算、不显示，可用于逐套调试", icon='INFO')
+    root = _find_root()
+    if root is not None:
+        box.label(text="根：%s" % root.name,
+                  icon='CHECKBOX_DEHLT' if root.name.startswith(DISABLED_TAG) else 'CHECKBOX_HLT')
+    box.label(text="禁用后不计算、根名加「[关] 」、对象标红", icon='INFO')
     box.label(text="注意：禁用期间移动时间轴，重新启用会从头重算（建议先烘焙）", icon='BLANK1')
     box.label(text="整理后选「%s」= 选中整套，可整体移动" % SYSTEM_ROOT, icon='BLANK1')
     box.label(text="整体复制会同时复制节点组并重绑引用，两套互不影响", icon='BLANK1')

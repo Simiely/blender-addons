@@ -889,7 +889,7 @@ def ensure_migrations():
                ensure_force_field,
                ensure_object_spaces,
                ensure_direction_naming, ensure_direction_anchor,
-               ensure_multi_direction):
+               ensure_multi_direction, ensure_system_root):
         try:
             fn()
         except Exception as ex:

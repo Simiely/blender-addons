@@ -22,7 +22,8 @@ import pathlib
 import re
 import sys
 
-PLUGIN = pathlib.Path("D:/work/261130/02project/cherrivalier_particle_panel.py")
+PLUGIN = (pathlib.Path(__file__).resolve().parent.parent
+          / "addons" / "cherrivalier_particle_panel.py")
 REPORT = pathlib.Path(__file__).resolve().parent / "_report_guards.txt"
 BEGIN = "# ==== BEGIN GENERATED"
 END = "# ==== END GENERATED"

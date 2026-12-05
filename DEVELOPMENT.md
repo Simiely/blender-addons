@@ -200,6 +200,7 @@ blender-addons/
 | [PNG 哈希误判渲染稳定性](./docs/问题记录/PNG哈希误判渲染稳定性.md) | PNG 元数据每次都不同；比渲染结果要解压 IDAT 比像素 |
 | [改驱动表达式后不重新解析](./docs/问题记录/驱动表达式改完不重新解析.md) | 改旧 driver 的 expression 要再赋一次同值，否则 is_valid=False 按 0 求值 |
 | [多方向就近认主接反](./docs/问题记录/就近认主比较接反.md) | Compare 的 True/False 接反，更近的那股方向永远选不上 |
+| [Object Info 空间与局部坐标不一致](./docs/问题记录/ObjectInfo空间与局部坐标不一致.md) | 几何 Position 是局部坐标，Object Info 用 ORIGINAL 是世界坐标，混用后整体平移方向全错 |
 
 ## 每次改动的动作清单
 

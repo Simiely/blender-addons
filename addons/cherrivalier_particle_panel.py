@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 14),
+    "version": (2, 5, 17),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -46,7 +46,10 @@ COLL_NAME = "粒子系统"
 SIG_KEY = "烘焙_状态签名"
 
 EMITTER = "CTRL_发射圆盘"
-DIRECTION = "CTRL_发射方向"
+DIRECTION = "CTRL_发射方向"        # 旧名：仅用于识别未迁移的老工程
+DIR_PREFIX = "方向_"               # 新命名：方向_1 / 方向_2 …
+DIR_FLAG = "发射方向"              # 布尔标记：Shift+D 复制会连属性一起带过去
+ANCHOR_NAME = "方向锚点"           # 方向原点（可移动 Empty；整体移动时方向不变）
 REGION = "CTRL_显示区域"
 
 # 节点组里承载引用对象的节点名
@@ -882,7 +885,10 @@ def ensure_migrations():
     """
     for fn in (ensure_damping_param, ensure_scale_ui, ensure_emit_scale,
                ensure_boundary_boost, ensure_boundary_noise,
-               ensure_force_field, ensure_multi_direction):
+               ensure_force_field,
+               ensure_object_spaces,
+               ensure_direction_naming, ensure_direction_anchor,
+               ensure_multi_direction):
         try:
             fn()
         except Exception as ex:
@@ -1122,7 +1128,8 @@ def _ensure_range_balls():
     父级挂在 CTRL_发射方向 上 ⇒ 力场中心移到哪，球就跟到哪。
     幂等：已存在就只补挂载关系，不重复建。
     """
-    parent = bpy.data.objects.get(DIRECTION)
+    dirs = _direction_objects()
+    parent = dirs[0] if dirs else bpy.data.objects.get(DIRECTION)
     c = coll()
     out = []
     for name, kind in ((RANGE_WIND_NAME, 'RANGE_WIND'),
@@ -1299,14 +1306,168 @@ def ensure_force_field():
 
 
 def _direction_objects():
-    """参与发射方向的空：`CTRL_发射方向` + 同名副本（.001/.002…），最多 MAX_DIRECTION 个。
+    """参与发射方向的空，最多 MAX_DIRECTION 个。
 
-    排序保证主空在前 —— 它同时是力场中心与范围球的父级。
+    两条识别路（任一成立即算），不再依赖固定名字：
+      ① 自定义属性 `发射方向` 为真 —— **Shift+D 复制会把这个属性一起带过去**，
+         复制出来的空自动成为新的一股，之后改名字也不影响识别；
+      ② 旧名前缀 `CTRL_发射方向` —— 未迁移的老工程仍能识别。
+
+    锚点（方向锚点）不是方向，显式排除。排序保证主方向在最前
+    （它同时是力场中心与范围球的父级）。
     """
-    found = [ob for ob in bpy.data.objects
-             if ob.name == DIRECTION or ob.name.startswith(DIRECTION + ".")]
+    found = []
+    for ob in bpy.data.objects:
+        if ob.type != 'EMPTY' or ob.name == ANCHOR_NAME:
+            continue
+        if ob.get(DIR_FLAG) or ob.name == DIRECTION or ob.name.startswith(DIRECTION + "."):
+            found.append(ob)
     found.sort(key=lambda o: (o.name != DIRECTION, o.name))
     return found[:MAX_DIRECTION]
+
+
+def ensure_object_spaces():
+    """把参与方向/力场/边界的 Object Info 统一成 `RELATIVE`（相对载体）。
+
+    坑：几何节点里 `Position`（粒子位置）是**载体的局部空间**，
+    而 `Object Info` 若用 `ORIGINAL` 给的是**世界坐标**。两者混用后，
+    整体平移载体时粒子局部坐标不动、方向空世界坐标却变了 ⇒
+    距离判断错位 ⇒ 就近认主选错方向 ⇒ 轨迹全变（实测帧 10 差 84%）。
+
+    统一成 RELATIVE（都是"相对载体"）后：
+      · 方向 = 空位置 − 锚点，两侧同步变化 ⇒ 整体平移不变；
+      · 距离 = |粒子局部位置 − 空相对位置| ⇒ 也随平移不变。
+    载体默认在原点，RELATIVE 与 ORIGINAL 等价 ⇒ 本迁移不改变现有画面。
+    """
+    ng = node_group()
+    if not ng:
+        return False
+    changed = []
+    for n in ng.nodes:
+        if n.bl_idname != 'GeometryNodeObjectInfo':
+            continue
+        # 只动本系统自己的引用节点，别碰别的插件/子组
+        if n.name not in ("物体信息", "物体信息.001", "OI_显示区域",
+                          "OI_方向锚点") and not n.name.startswith(MD_PREFIX):
+            continue
+        if n.transform_space != 'RELATIVE':
+            n.transform_space = 'RELATIVE'
+            changed.append(n.name)
+    if changed:
+        try:
+            ng.update_tag()
+        except Exception:
+            pass
+        log("Object Info 空间已统一为 RELATIVE：%s" % ", ".join(changed))
+    return True
+
+
+def ensure_direction_naming():
+    """给方向空打「发射方向」标记，并把旧名改成 `方向_N`。
+
+    打标记才是重点：**Shift+D 复制对象时会连自定义属性一起复制**，
+    所以复制出来的空自动被 `_direction_objects()` 认成新的一股 ——
+    用户不用改名字、不用回面板重挂，复制完就能用。
+
+    幂等：都已带标记、且没有旧名前缀时直接返回（定时器每 0.5 秒会调）。
+    """
+    objs = [ob for ob in bpy.data.objects
+            if ob.type == 'EMPTY' and ob.name != ANCHOR_NAME
+            and (ob.get(DIR_FLAG) or ob.name == DIRECTION
+                 or ob.name.startswith(DIRECTION + "."))]
+    if not objs:
+        return False
+
+    touched = 0
+    # ① 补标记（复制出来的对象已带，不会重复加）
+    for ob in objs:
+        if not ob.get(DIR_FLAG):
+            ob[DIR_FLAG] = True
+            touched += 1
+
+    # ② 旧名 → 方向_N。先统一改成临时名，避免互相撞名
+    legacy = [ob for ob in objs
+              if ob.name == DIRECTION or ob.name.startswith(DIRECTION + ".")]
+    legacy.sort(key=lambda o: (o.name != DIRECTION, o.name))
+    if legacy:
+        for i, ob in enumerate(legacy, 1):
+            ob.name = "__tmp_dir_%02d" % i
+        for i, ob in enumerate(legacy, 1):
+            ob.name = "%s%d" % (DIR_PREFIX, i)
+        touched += len(legacy)
+        log("方向空已改名：%s" % " / ".join(o.name for o in legacy))
+
+    if touched:
+        try:
+            ob = ctrl()
+            if ob:
+                ob.update_tag(refresh={'DATA'})
+            ng = node_group()
+            if ng:
+                ng.update_tag()
+        except Exception:
+            pass
+    return True
+
+
+def ensure_direction_anchor():
+    """把「方向原点」从节点常量改成可移动的 Empty（`方向锚点`）。
+
+    原实现把原点写成 `合并 XYZ` 的三个常量：方向 = normalize(空位置 − 常量)。
+    **整体平移整个粒子系统时，物体都动了、常量没动 ⇒ 所有方向全变。**
+    改成引用一个空物体后，锚点跟着一起移动，方向保持不变。
+
+    幂等：`合并 XYZ` 已接线就直接返回。锚点初始位置取原常量值，迁移后画面不变。
+    """
+    c, ng = ctrl(), node_group()
+    if not c or not ng:
+        return False
+    anchor = ng.nodes.get("合并 XYZ")
+    if anchor is None:
+        return False
+    if anchor.inputs[0].is_linked:
+        return True  # 已迁移
+
+    xyz = [float(anchor.inputs[i].default_value) for i in range(3)]
+    ob = bpy.data.objects.get(ANCHOR_NAME)
+    if ob is None:
+        ok, msg = add_control('ANCHOR', name=ANCHOR_NAME)
+        if not ok:
+            log("方向锚点创建失败:", msg)
+            return False
+        ob = bpy.data.objects.get(ANCHOR_NAME)
+        if ob is None:
+            return False
+        ob.location = xyz
+        ob.empty_display_size = 1.2
+
+    oi = ng.nodes.get("OI_方向锚点")
+    if oi is None:
+        oi = ng.nodes.new("GeometryNodeObjectInfo")
+        oi.name = "OI_方向锚点"
+    oi.transform_space = 'RELATIVE'
+    try:
+        oi.inputs["Object"].default_value = ob
+    except Exception as ex:
+        log("方向锚点绑定失败:", ex)
+        return False
+    oi.location = (430.0, -1430.0)
+
+    sep = ng.nodes.get("分离方向锚点")
+    if sep is None:
+        sep = ng.nodes.new("ShaderNodeSeparateXYZ")
+        sep.name = "分离方向锚点"
+    sep.location = (620.0, -1430.0)
+
+    _relink(ng, oi, "Location", sep, 0)
+    for i in range(3):
+        _relink(ng, sep, i, anchor, i)
+    try:
+        ng.update_tag()
+    except Exception:
+        pass
+    log("方向原点已改用「%s」空物体（整体移动不再改方向）" % ANCHOR_NAME)
+    return True
 
 
 def ensure_multi_direction():
@@ -1361,7 +1522,9 @@ def ensure_multi_direction():
             oi = ng.nodes.new("GeometryNodeObjectInfo")
             oi.name = "%sOI.%03d" % (MD_PREFIX, i)
             oi.location = (2250.0, -2450.0 - 340.0 * i)
-            oi.transform_space = 'ORIGINAL'
+            # 必须 RELATIVE：与几何节点里的局部 `Position` 同一坐标系。
+            # 用 ORIGINAL（世界坐标）会让整体平移载体后距离判断错位、方向选错。
+            oi.transform_space = 'RELATIVE'
             try:
                 oi.inputs["Object"].default_value = ob
             except Exception as ex:
@@ -3071,11 +3234,12 @@ def build_system():
         log("烘焙目录设置失败:", ex)
 
     # 复用已有同名对象（重复初始化时不会造出 .001）
-    for name in (EMITTER, REGION, DIRECTION, CTRL_NAME):
+    dir_primary = DIR_PREFIX + "1"
+    for name in (EMITTER, REGION, dir_primary, CTRL_NAME):
         ob = bpy.data.objects.get(name)
         if ob is None:
             kind = {EMITTER: "EMITTER", REGION: "REGION",
-                    DIRECTION: "DIRECTION", CTRL_NAME: "CTRL"}.get(name)
+                    dir_primary: "DIRECTION", CTRL_NAME: "CTRL"}.get(name)
             if kind:
                 ok, msg = add_control(kind, name=name)
                 if not ok:
@@ -3215,7 +3379,8 @@ def add_control(kind, name=None):
     default_name = {
         'EMITTER': "CTRL_发射圆盘.新建",
         'REGION': "CTRL_显示区域.新建",
-        'DIRECTION': "CTRL_发射方向.新建",
+        'DIRECTION': DIR_PREFIX + "新建",
+        'ANCHOR': ANCHOR_NAME,
         'CTRL': "CTRL_参数.新建",
         'RANGE_WIND': RANGE_WIND_NAME,
         'RANGE_RADIAL': RANGE_RADIAL_NAME,
@@ -3238,6 +3403,8 @@ def add_control(kind, name=None):
         data.update()
     elif kind == 'DIRECTION':
         empty_type = 'ARROWS'
+    elif kind == 'ANCHOR':
+        empty_type = 'PLAIN_AXES'
     elif kind == 'CTRL':
         empty_type = 'CUBE'
     elif kind in ('RANGE_WIND', 'RANGE_RADIAL'):
@@ -3770,11 +3937,13 @@ def _page_force_range(layout, ob, c):
     box.label(text="这是「%s」的作用边界，只用于显示" % title)
     _draw_params(box.column(align=True), c, [(rkey, "半径")])
     box.label(text="半径 = 从中心到球面；SMOOTHSTEP 在这里归零", icon='INFO')
-    box.label(text="球挂在 %s 下面，中心移到哪球跟到哪" % DIRECTION, icon='BLANK1')
+    _d = _direction_objects()
+    _dn = _d[0].name if _d else (DIR_PREFIX + "1")
+    box.label(text="球挂在 %s 下面，中心移到哪球跟到哪" % _dn, icon='BLANK1')
     box.label(text="空物体不进渲染，只在视口提示", icon='BLANK1')
     box = layout.box()
     box.label(text="要调力的大小与方向")
-    box.label(text="请选中 %s → 「力场」" % DIRECTION, icon='INFO')
+    box.label(text="请选中 %s → 「力场」" % _dn, icon='INFO')
 
 
 def _page_carrier(layout, ob, c):
@@ -3860,7 +4029,8 @@ class CPC_PT_params(bpy.types.Panel):
             return
         name = ob.name
         c = ctrl()
-        is_dir = name == DIRECTION or name.startswith(DIRECTION + ".")
+        is_dir = (bool(ob.get(DIR_FLAG)) or name == DIRECTION
+                  or name.startswith(DIRECTION + "."))
         known = (CTRL_NAME, EMITTER, REGION, CARRIER_NAME) + RANGE_NAMES
         if (name in known or is_dir) and c is None:
             layout.label(text="找不到 %s" % CTRL_NAME, icon='ERROR')

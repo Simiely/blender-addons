@@ -64,5 +64,11 @@
     "adopted": 0,
     "incidents": 0,
     "false_positives": 0
+  },
+  "pitfall.driver-expression-reparse": {
+    "exposure": 0,
+    "adopted": 0,
+    "incidents": 0,
+    "false_positives": 0
   }
 }

@@ -1003,6 +1003,14 @@ def ensure_boundary_boost():
         ev.targets[0].data_path = '["%s"]' % BOOST_KEY
         base = d.expression.strip() or "v"
         d.expression = "%s * boost" % base
+        # 改「已存在」驱动的 expression 后，Blender 不一定立刻重新解析：
+        # is_valid 会停在 False、驱动按默认值 0 求值 ⇒ 杀死距离 0 ⇒ 边界裁切失效。
+        # 再赋一次同值才能触发解析（实测：重设后 is_valid 立刻变 True、值恢复）。
+        d.expression = d.expression
+        try:
+            fc.update()
+        except Exception:
+            pass
         log("整体强度已接入：杀死距离 × boost（%s）" % d.expression)
         return True
     return False

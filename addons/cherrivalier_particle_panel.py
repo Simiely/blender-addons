@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 18),
+    "version": (2, 5, 19),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -49,6 +49,7 @@ EMITTER = "CTRL_发射圆盘"
 DIRECTION = "CTRL_发射方向"        # 旧名：仅用于识别未迁移的老工程
 DIR_PREFIX = "方向_"               # 新命名：方向_1 / 方向_2 …
 DIR_FLAG = "发射方向"              # 布尔标记：Shift+D 复制会连属性一起带过去
+DIR_PRIMARY = "发射方向_主"         # 主方向标记：决定谁是力场中心；改名不影响
 ANCHOR_NAME = "方向锚点"           # 方向原点（可移动 Empty；整体移动时方向不变）
 SYSTEM_ROOT = "粒子系统_根"          # 整包根：所有对象挂在它下面，方便整体选择/移动/复制
 REGION = "CTRL_显示区域"
@@ -1323,7 +1324,8 @@ def _direction_objects():
             continue
         if ob.get(DIR_FLAG) or ob.name == DIRECTION or ob.name.startswith(DIRECTION + "."):
             found.append(ob)
-    found.sort(key=lambda o: (o.name != DIRECTION, o.name))
+    # 主方向优先（靠标记，不靠名字）；其余按名字排
+    found.sort(key=lambda o: (0 if o.get(DIR_PRIMARY) else 1, o.name))
     return found[:MAX_DIRECTION]
 
 
@@ -1398,18 +1400,14 @@ def ensure_direction_naming():
         touched += len(legacy)
         log("方向空已改名：%s" % " / ".join(o.name for o in legacy))
 
-    # ③ 规范化命名：方向_1 / 方向_2 / …（清掉改名时撞出来的 .001 后缀）
-    ordered = [o for o in bpy.data.objects
-               if o.type == 'EMPTY' and o.get(DIR_FLAG) and o.name != ANCHOR_NAME]
-    ordered.sort(key=lambda o: o.name)
-    want = ["%s%d" % (DIR_PREFIX, i) for i in range(1, len(ordered) + 1)]
-    if ordered and [o.name for o in ordered] != want:
-        for i, o in enumerate(ordered, 1):
-            o.name = "__norm_dir_%03d" % i
-        for i, o in enumerate(ordered, 1):
-            o.name = "%s%d" % (DIR_PREFIX, i)
-        touched += len(ordered)
-        log("方向空命名已规范：%s" % " / ".join(want))
+    # ③ 主方向只认一次：改名不该改变谁是力场中心，所以用标记固定下来。
+    #    没有标记时（老工程）按当前名字顺序认第一个；之后随便改名都不影响主方向。
+    #    注意这里**不再强制规范化名字** —— 名字归用户，识别靠标记。
+    if not any(o.get(DIR_PRIMARY) for o in objs):
+        primary = sorted(objs, key=lambda o: o.name)[0]
+        primary[DIR_PRIMARY] = True
+        touched += 1
+        log("主方向已确定：%s（之后改名不会改变它）" % primary.name)
 
     if touched:
         try:

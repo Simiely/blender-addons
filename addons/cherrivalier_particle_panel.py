@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 21),
+    "version": (2, 5, 22),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -1473,6 +1473,73 @@ def ensure_system_root():
     if changed:
         log("粒子系统已整理：%d 个对象挂到「%s」下" % (changed, SYSTEM_ROOT))
     return True
+
+
+def _system_carriers():
+    """场景里所有粒子系统的 (载体对象, 几何节点修改器)。副本也认（组名同前缀）。"""
+    out = []
+    for ob in bpy.data.objects:
+        for m in ob.modifiers:
+            if (m.type == 'NODES' and m.node_group is not None
+                    and m.node_group.name.startswith(NG_NAME)):
+                out.append((ob, m))
+    return out
+
+
+def _carrier_of(ctrl_ob):
+    """从控制器反查同一套系统的载体：先沿根找，再按驱动目标兜底。"""
+    if ctrl_ob is None:
+        return None, None
+    root = ctrl_ob.parent
+    if root is not None:
+        stack = list(root.children)
+        seen = set()
+        while stack:
+            o = stack.pop()
+            if o.name in seen:
+                continue
+            seen.add(o.name)
+            for m in o.modifiers:
+                if (m.type == 'NODES' and m.node_group is not None
+                        and m.node_group.name.startswith(NG_NAME)):
+                    return o, m
+            stack.extend(o.children)
+    # 兜底：看哪套节点组的驱动指向这个控制器
+    for ob, m in _system_carriers():
+        ng = m.node_group
+        if not (ng and ng.animation_data):
+            continue
+        for fc in ng.animation_data.drivers:
+            for v in fc.driver.variables:
+                for t in v.targets:
+                    try:
+                        if t.id == ctrl_ob:
+                            return ob, m
+                    except Exception:
+                        pass
+    return None, None
+
+
+def system_enabled(ctrl_ob=None):
+    """这套系统是否处于启用状态（视口与渲染都开才算启用）。"""
+    ob, m = _carrier_of(ctrl_ob if ctrl_ob is not None else ctrl())
+    if m is None:
+        return False
+    return bool(m.show_viewport and m.show_render)
+
+
+def set_system_enabled(flag, ctrl_ob=None):
+    """启用 / 禁用整套系统。禁用后修改器不再求值，完全不占计算资源。"""
+    ob, m = _carrier_of(ctrl_ob if ctrl_ob is not None else ctrl())
+    if m is None:
+        return None
+    m.show_viewport = bool(flag)
+    m.show_render = bool(flag)
+    try:
+        bpy.context.view_layer.update()
+    except Exception:
+        pass
+    return ob
 
 
 def duplicate_system(offset=(0.0, 0.0, 0.0)):
@@ -3646,6 +3713,46 @@ def add_control(kind, name=None):
 
 
 # ---------------- 操作符 ----------------
+class CPC_OT_toggle_system(bpy.types.Operator):
+    """启用 / 禁用当前整套系统（禁用后完全不计算，只保留数据）"""
+    bl_idname = "cpc.toggle_system"
+    bl_label = "启用 / 禁用整套系统"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    enable: BoolProperty(name="启用", default=True)
+
+    def execute(self, context):
+        ob = set_system_enabled(self.enable, ctrl())
+        if ob is None:
+            self.report({'ERROR'}, "找不到这套系统的粒子载体")
+            return {'CANCELLED'}
+        self.report({'INFO'}, "%s：%s" % (ob.name,
+                    "已启用" if self.enable else "已禁用（不再计算）"))
+        return {'FINISHED'}
+
+
+class CPC_OT_toggle_all_systems(bpy.types.Operator):
+    """一次性启用 / 禁用场景里所有粒子系统"""
+    bl_idname = "cpc.toggle_all_systems"
+    bl_label = "全部启用 / 禁用"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    enable: BoolProperty(name="启用", default=True)
+
+    def execute(self, context):
+        n = 0
+        for ob, m in _system_carriers():
+            m.show_viewport = self.enable
+            m.show_render = self.enable
+            n += 1
+        try:
+            bpy.context.view_layer.update()
+        except Exception:
+            pass
+        self.report({'INFO'}, "%d 套系统：%s" % (n, "已启用" if self.enable else "已禁用"))
+        return {'FINISHED'}
+
+
 class CPC_OT_assemble(bpy.types.Operator):
     """把所有粒子系统对象挂到「粒子系统_根」下，方便整体选择/移动"""
     bl_idname = "cpc.assemble_system"
@@ -4124,7 +4231,27 @@ def _page_ctrl(layout, ob, c):
     row = box.row(align=True)
     row.operator("cpc.assemble_system", text="整理为整体")
     row.operator("cpc.duplicate_system", text="整体复制")
-    box.label(text="整理后选「%s」= 选中整套，可整体移动" % SYSTEM_ROOT, icon='INFO')
+
+    on = system_enabled(c)
+    if on:
+        row = box.row(align=True)
+        op = row.operator("cpc.toggle_system", text="已启用（点此禁用）",
+                          icon='CHECKBOX_HLT', depress=True)
+        op.enable = False
+    else:
+        row = box.row(align=True)
+        op = row.operator("cpc.toggle_system", text="已禁用（点此启用）",
+                          icon='CHECKBOX_DEHLT')
+        op.enable = True
+    row = box.row(align=True)
+    op = row.operator("cpc.toggle_all_systems", text="全部启用")
+    op.enable = True
+    op = row.operator("cpc.toggle_all_systems", text="全部禁用")
+    op.enable = False
+
+    box.label(text="禁用后该套完全不计算、不显示，可用于逐套调试", icon='INFO')
+    box.label(text="注意：禁用期间移动时间轴，重新启用会从头重算（建议先烘焙）", icon='BLANK1')
+    box.label(text="整理后选「%s」= 选中整套，可整体移动" % SYSTEM_ROOT, icon='BLANK1')
     box.label(text="整体复制会同时复制节点组并重绑引用，两套互不影响", icon='BLANK1')
 
 
@@ -4319,7 +4446,9 @@ class CPC_PT_params(bpy.types.Panel):
 
 _CLASSES = (
     CPC_OT_assemble,
-    CPC_OT_duplicate_system,CPC_OT_set_time_scale,
+    CPC_OT_duplicate_system,
+    CPC_OT_toggle_system,
+    CPC_OT_toggle_all_systems,CPC_OT_set_time_scale,
            CPC_OT_set_layout, CPC_OT_set_emit_mode,
            CPC_MT_emit_mode,
            CPC_OT_build_system,

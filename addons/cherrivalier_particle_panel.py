@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 12),
+    "version": (2, 5, 13),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -89,8 +89,9 @@ MD_PREFIX = "多向."
 # 各页要画的参数表。面板页**按名字引用这两个常量**，别写 GROUPS[-1] 之类的下标 ——
 # v2.5.5 往 GROUPS 末尾追加「力场」组后，_page_region 的 GROUPS[-1] 就指到了力场，
 # 显示区域页的杀死强度/噪波被顶掉（v2.5.7 修）。加组/调顺序都不会再影响页面。
-BOUNDARY_ITEMS = [("边界_整体强度", "整体强度"),
+BOUNDARY_ITEMS = [("边界_裁切总控", "整体强度·裁切"),
                   ("边界_杀死强度", "杀死强度"), ("边界_内收", "向内收"),
+                  ("边界_噪波总控", "整体强度·噪波"),
                   ("边界_噪波强度", "噪波强度"), ("边界_噪波缩放", "噪波缩放")]
 FORCE_ITEMS = [(WIND_KEY, "风力"), (WIND_RANGE_KEY, "风力范围"),
                (RADIAL_KEY, "径向力"), (RADIAL_RANGE_KEY, "径向范围")]
@@ -150,9 +151,12 @@ SCALE_KEY = "运动_时间缩放"
 SCALE_NODE = "缩放系数"
 GROUP_INNER = "简易粒子系统"  # 系数节点在子组里，驱动要挂在子组上
 
-# 边界「整体强度」：总乘数，乘在「杀死距离」上。杀死距离是内收与噪波项的共同乘数，
-# 所以一个参数就能把两者一起放大/缩小，不用分别调。默认 1.0 = 与原行为完全等价。
-BOOST_KEY = "边界_整体强度"
+# 边界「整体强度」拆成两路独立总控（v2.5.13）：
+#   裁切总控 → 乘「内收项」（与杀死强度同组：杀死强度是该通道的斜率）
+#   噪波总控 → 乘「噪波项」并把「噪波缩放」一起缩放
+# 两路严格正交：调任一路不会影响另一组。默认都为 1.0 = 与原行为完全等价。
+BOOST_CUT_KEY = "边界_裁切总控"
+BOOST_NOISE_KEY = "边界_噪波总控"
 
 # 速度系数的自定义属性 UI 元数据。原本没设，Blender 给的是 ±3.4e38 软范围，
 # 滑块根本没法拖。这里只限「非正」（min=1e-6），上限放到 1e6 让手输任意正数；
@@ -166,7 +170,9 @@ SCALE_UI = {
 
 # 驱动表达式里除主变量外还需要注入的变量（名字 → 控制器属性）
 # 目前只有密度用到 scale：发射量随时间缩放一起变，避免慢放堆积
-EXTRA_DRIVER_VARS = {"scale": SCALE_KEY, "boost": BOOST_KEY}
+EXTRA_DRIVER_VARS = {"scale": SCALE_KEY,
+                     "boost_cut": BOOST_CUT_KEY,
+                     "boost_noise": BOOST_NOISE_KEY}
 
 # ---- 边界内收 + 噪波（v2.5.4）----
 # 原链路：区域淡出 = clamp(1 - k*外部距离, 0, 1)。区域内外部距离恒为 0，
@@ -180,8 +186,10 @@ INWARD_KEY = "边界_内收"
 NOISE_AMP_KEY = "边界_噪波强度"
 NOISE_SCALE_KEY = "边界_噪波缩放"
 
-BOUNDARY_KEYS = (INWARD_KEY, NOISE_AMP_KEY, NOISE_SCALE_KEY)
+BOUNDARY_KEYS = (INWARD_KEY, NOISE_AMP_KEY, NOISE_SCALE_KEY,
+                 BOOST_CUT_KEY, BOOST_NOISE_KEY)
 BOUNDARY_NODES = ("噪波纹理", "噪波展宽", "噪波中心", "噪波加权",
+                  "噪波总控", "内收系数", "裁切总控",
                   "内收合成", "内收距离", "边界距离")
 
 BOUNDARY_UI = {
@@ -200,19 +208,28 @@ BOUNDARY_UI = {
         "step": 0.1, "precision": 1, "default": 5.0,
         "description": "噪波缩放：数值越大噪波越密（空间频率越高），0=全场恒定",
     },
-    BOOST_KEY: {
+    BOOST_CUT_KEY: {
         "min": 0.0, "max": 10.0, "soft_min": 0.0, "soft_max": 5.0,
         "step": 0.1, "precision": 2, "default": 1.0,
-        "description": "整体强度：总乘数，同时放大杀死距离（内收与噪波的力度一起变）；1=原样、2=翻倍、0=关闭边界裁切",
+        "description": "裁切整体强度：乘在「向内收」上，和杀死强度同组；1=原样、2=翻倍、0=内收失效",
+    },
+    BOOST_NOISE_KEY: {
+        "min": 0.0, "max": 10.0, "soft_min": 0.0, "soft_max": 5.0,
+        "step": 0.1, "precision": 2, "default": 1.0,
+        "description": "噪波整体强度：同时乘「噪波强度」与「噪波缩放」；1=原样、2=更明显也更密、0=噪波消失",
     },
 }
 
 # 三个新参数各自的驱动。表达式里的 /100 把面板百分比换成归一化系数，
 # 这样不用额外加除法节点。
 BOUNDARY_DRIVER_SPECS = (
-    (NOISE_SCALE_KEY, 'nodes["噪波纹理"].inputs[2].default_value', "v", "v"),
+    # 噪波缩放跟着噪波总控一起缩放（总控越大，噪波又强又密）
+    (NOISE_SCALE_KEY, 'nodes["噪波纹理"].inputs[2].default_value', "v", "v * boost_noise"),
     (NOISE_AMP_KEY, 'nodes["噪波加权"].inputs[1].default_value', "v", "v / 100"),
-    (INWARD_KEY, 'nodes["内收合成"].inputs[1].default_value', "v", "v / 100"),
+    # 内收改由独立 Value 节点承载，再乘裁切总控（v2.5.13）
+    (INWARD_KEY, 'nodes["内收系数"].outputs[0].default_value', "v", "v / 100"),
+    (BOOST_CUT_KEY, 'nodes["裁切总控"].inputs[1].default_value', "v", "v"),
+    (BOOST_NOISE_KEY, 'nodes["噪波总控"].inputs[1].default_value', "v", "v"),
 )
 
 # 力场四个参数的自定义属性 UI 元数据。强度允许负数（反向），范围必须 > 0。
@@ -260,8 +277,7 @@ DRIVER_SPECS = (
     ("形状_最大尺寸", 'nodes["尺寸映射"].inputs[4].default_value', "val", "val"),
     ("形状_随机种子", 'nodes["速度随机"].inputs[3].default_value', "v", "v + 73"),
     ("运动_随机初速度", 'nodes["随机速度幅度"].inputs[3].default_value', "v", "v"),
-    # 乘 boost：整体强度直接放大杀死距离，内收与噪波幅度同步跟着变
-    ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v * boost"),
+    ("边界_杀死强度", 'nodes["杀死距离"].inputs[1].default_value', "v", "v"),
     (SCALE_KEY, 'nodes["缩放系数"].outputs[0].default_value', "v", "v", GROUP_INNER),
 ) + BOUNDARY_DRIVER_SPECS + FORCE_DRIVER_SPECS
 
@@ -273,7 +289,8 @@ DEFAULT_PARAMS = {
     "形状_最大尺寸": 0.01,
     "运动_初速度": 1.0,
     "运动_随机初速度": 0.2,
-    BOOST_KEY: 1.0,
+    BOOST_CUT_KEY: 1.0,
+    BOOST_NOISE_KEY: 1.0,
     "边界_杀死强度": 1.22,
     INWARD_KEY: 0.0,
     NOISE_AMP_KEY: 0.0,
@@ -864,7 +881,7 @@ def ensure_migrations():
     加参数组时就容易漏掉覆盖 —— v2.5.7 的页面错位正是这种"顺手塞"的连带后果。
     """
     for fn in (ensure_damping_param, ensure_scale_ui, ensure_emit_scale,
-               ensure_boundary_noise, ensure_boundary_boost,
+               ensure_boundary_boost, ensure_boundary_noise,
                ensure_force_field, ensure_multi_direction):
         try:
             fn()
@@ -898,11 +915,20 @@ def ensure_boundary_noise():
     if not all((fade, ext, kill, pos)):
         return False  # 不是本插件建的树，别乱动
 
-    # ① 属性 + UI 元数据：只补缺失，不覆盖用户已经调过的值
+    # ① 旧版「内收」驱动写在 内收合成.inputs[1] 上；v2.5.13 起改由「内收系数」承载。
+    # 不删会与新的连线并存（socket 被连线接管后 default_value 失效，留着的驱动只是脏数据）。
+    ad0 = ng.animation_data
+    if ad0:
+        for fc in list(ad0.drivers):
+            if fc.data_path == 'nodes["内收合成"].inputs[1].default_value':
+                ad0.drivers.remove(fc)
+                log("旧内收驱动已移除（改由内收系数承担）")
+
+    # ② 属性 + UI 元数据：只补缺失，不覆盖用户已经调过的值
     for key, ui in BOUNDARY_UI.items():
         _set_prop_ui(c, key, ui)
 
-    # ② 快速路径：结构完整就直接返回
+    # ③ 快速路径：结构完整就直接返回
     ad = ng.animation_data
     paths = {fc.data_path for fc in ad.drivers} if ad else set()
     main_ok = (len(fade.inputs[0].links) == 1
@@ -938,16 +964,36 @@ def ensure_boundary_noise():
     center = math_node("噪波中心", 'SUBTRACT', (1100.0, -1600.0))
     center.inputs[1].default_value = 1.0
     weight = math_node("噪波加权", 'MULTIPLY', (1320.0, -1600.0))
-    inward = math_node("内收合成", 'ADD', (1540.0, -1600.0))
-    dist = math_node("内收距离", 'MULTIPLY', (1760.0, -1600.0))
-    boundary = math_node("边界距离", 'ADD', (1980.0, -1450.0))
+    # v2.5.13 两路总控：噪波项乘「噪波总控」，内收项乘「裁切总控」，两路严格正交。
+    # 内收原先是直接驱动 内收合成.inputs[1] 的 default_value；要乘总控就必须
+    # 先落到一个真实节点上，所以加「内收系数」（Value），驱动改写到它的输出。
+    noise_boost = math_node("噪波总控", 'MULTIPLY', (1540.0, -1600.0))
+    # Math 节点第二输入新建时是 0：驱动还没生效的话噪波会被乘成 0（看起来像"噪波突然没了"）。
+    # 先给 1.0 保底，驱动挂上后由驱动覆盖。
+    if not noise_boost.inputs[1].is_linked:
+        noise_boost.inputs[1].default_value = 1.0
+    coef = ng.nodes.get("内收系数")
+    if coef is None:
+        coef = ng.nodes.new("ShaderNodeValue")
+        coef.name = "内收系数"
+    coef.location = (1540.0, -1760.0)
+    cut_boost = math_node("裁切总控", 'MULTIPLY', (1760.0, -1760.0))
+    if not cut_boost.inputs[1].is_linked:
+        cut_boost.inputs[1].default_value = 1.0
+    inward = math_node("内收合成", 'ADD', (1980.0, -1600.0))
+    dist = math_node("内收距离", 'MULTIPLY', (2200.0, -1600.0))
+    boundary = math_node("边界距离", 'ADD', (2420.0, -1450.0))
 
-    # ④ 连线：噪波 → 归一化 → 加权 → 内收 → 乘杀死距离 → 加到外部距离
+    # ④ 连线：噪波 → 归一化 → 加权 → ×噪波总控 ┐
+    #           内收系数 → ×裁切总控 ──────────┴→ 内收合成 → ×杀死距离 → +外部距离
     _relink(ng, pos, 0, noise, 0)
     _relink(ng, noise, 0, widen, 0)
     _relink(ng, widen, 0, center, 0)
     _relink(ng, center, 0, weight, 0)
-    _relink(ng, weight, 0, inward, 0)
+    _relink(ng, weight, 0, noise_boost, 0)
+    _relink(ng, noise_boost, 0, inward, 0)
+    _relink(ng, coef, 0, cut_boost, 0)
+    _relink(ng, cut_boost, 0, inward, 1)
     _relink(ng, inward, 0, dist, 0)
     _relink(ng, kill, 0, dist, 1)
     _relink(ng, ext, 0, boundary, 0)
@@ -966,15 +1012,82 @@ def ensure_boundary_noise():
     return True
 
 
+def _reparse(fc):
+    """改完已存在驱动的表达式后强制重新解析。
+
+    Blender 给「已有」driver 赋 expression 不会立刻重新编译：is_valid 停在 False、
+    求值回落默认值 0，而且**不报错**。再赋一次同值才能触发（见问题记录
+    「驱动表达式改完不重新解析」）。
+    """
+    d = fc.driver
+    d.expression = d.expression
+    try:
+        fc.update()
+    except Exception:
+        pass
+
+
+def _driver_of(ad, path):
+    for fc in ad.drivers:
+        if fc.data_path == path:
+            return fc
+    return None
+
+
+def _drop_driver_var(ad, path, var):
+    """把某条驱动里的指定变量摘掉（用于撤销 v2.5.12 的 boost）。返回是否改动过。"""
+    fc = _driver_of(ad, path)
+    if fc is None:
+        return False
+    d = fc.driver
+    if var not in [v.name for v in d.variables]:
+        return False
+    for v in list(d.variables):
+        if v.name == var:
+            d.variables.remove(v)
+    parts = [p.strip() for p in d.expression.split("*") if p.strip() and p.strip() != var]
+    d.expression = " * ".join(parts) if parts else "v"
+    _reparse(fc)
+    return True
+
+
+def _ensure_driver_var(ad, c, path, var, prop):
+    """给已存在的驱动补一个额外变量并把表达式乘上它。返回是否改动过。
+
+    新建驱动（driver_add）不受影响，这条只为「旧工程已有驱动」做升级。
+    """
+    fc = _driver_of(ad, path)
+    if fc is None:
+        return False
+    d = fc.driver
+    if var in [v.name for v in d.variables]:
+        return False
+    ev = d.variables.new()
+    ev.name = var
+    ev.type = "SINGLE_PROP"
+    ev.targets[0].id = c
+    ev.targets[0].data_path = '["%s"]' % prop
+    base = d.expression.strip() or "v"
+    d.expression = "%s * %s" % (base, var)
+    _reparse(fc)
+    return True
+
+
 def ensure_boundary_boost():
-    """旧工程迁移：把「整体强度」接进杀死距离的驱动。
+    """v2.5.13 迁移：把 v2.5.12 的「单一整体强度」拆成两路正交总控。
 
-    杀死距离 = 1/k 是内收与噪波项的共同乘数 ⇒ 一个总乘数就能整体加强/削弱，
-    不用分别调「杀死强度 / 内收 / 噪波强度」。
+    v2.5.12 把 boost 乘在「杀死距离」上（`v * boost`），一调就同时影响内收与噪波。
+    v2.5.13：
+        裁切总控 → 乘「内收项」（与杀死强度同组）
+        噪波总控 → 乘「噪波项」，并让「噪波缩放」一起缩放
+    两路默认 1.0，画面与 v2.5.11 完全一致。
 
-    幂等：属性已建好且驱动已含 boost 就直接返回（定时器每 0.5 秒会调）。
-    顺序很关键：**先建属性再改驱动**——驱动先引用 boost 而属性还不存在时，
-    求值会当成 0 ⇒ 杀死距离 0 ⇒ 边界裁切失效、粒子全跑出来。
+    本函数只做三件清理/升级，节点链路由 ensure_boundary_noise 建：
+      ① 删掉旧属性「边界_整体强度」
+      ② 杀死强度驱动去掉 boost 变量（恢复纯 v）
+      ③ 噪波缩放驱动补 boost_noise 变量（旧驱动已存在，_add_prop_driver 会跳过）
+
+    必须排在 ensure_boundary_noise 之前：先清理，再按新规格补驱动。
     """
     c, ng = ctrl(), node_group()
     if not c or not ng:
@@ -982,39 +1095,25 @@ def ensure_boundary_boost():
     if socket_of(DAMP_NAME, ng) is None:
         return False  # 不是本插件建的树，别乱动
 
-    # ① 属性与 UI 元数据（幂等；已存在时只校正元数据，不覆盖用户调过的值）
-    _set_prop_ui(c, BOOST_KEY, BOUNDARY_UI[BOOST_KEY])
+    # ① 旧属性
+    if "边界_整体强度" in c.keys():
+        del c["边界_整体强度"]
+        log("旧「边界_整体强度」已移除（拆成裁切 / 噪波两路）")
 
-    # ② 驱动：找到杀死距离那条，补 boost 变量并改写表达式
     ad = ng.animation_data
     if not ad:
         return False
-    path = 'nodes["杀死距离"].inputs[1].default_value'
-    for fc in ad.drivers:
-        if fc.data_path != path:
-            continue
-        d = fc.driver
-        if "boost" in [v.name for v in d.variables]:
-            return True
-        ev = d.variables.new()
-        ev.name = "boost"
-        ev.type = "SINGLE_PROP"
-        ev.targets[0].id = c
-        ev.targets[0].data_path = '["%s"]' % BOOST_KEY
-        base = d.expression.strip() or "v"
-        d.expression = "%s * boost" % base
-        # 改「已存在」驱动的 expression 后，Blender 不一定立刻重新解析：
-        # is_valid 会停在 False、驱动按默认值 0 求值 ⇒ 杀死距离 0 ⇒ 边界裁切失效。
-        # 再赋一次同值才能触发解析（实测：重设后 is_valid 立刻变 True、值恢复）。
-        d.expression = d.expression
-        try:
-            fc.update()
-        except Exception:
-            pass
-        log("整体强度已接入：杀死距离 × boost（%s）" % d.expression)
-        return True
-    return False
 
+    # ② 杀死强度恢复纯 v
+    if _drop_driver_var(ad, 'nodes["杀死距离"].inputs[1].default_value', "boost"):
+        log("杀死强度驱动已恢复为 v（总控改由裁切 / 噪波两路接管）")
+
+    # ③ 噪波缩放补 boost_noise（旧工程的这条驱动已存在，不会被 _add_prop_driver 重建）
+    if _ensure_driver_var(ad, c, 'nodes["噪波纹理"].inputs[2].default_value',
+                          "boost_noise", BOOST_NOISE_KEY):
+        log("噪波缩放驱动已接入噪波总控")
+
+    return True
 
 def _ensure_range_balls():
     """建/挂两个「影响范围」可视化球（Empty，线框球），返回 (风球, 径向球)。
@@ -3622,7 +3721,7 @@ def _page_region(layout, ob, c):
     box = layout.box()
     box.label(text="边界")
     _draw_params(box.column(align=True), c, BOUNDARY_ITEMS)
-    layout.label(text="整体强度 = 总乘数：不够就直接加大，内收与噪波一起变强", icon='INFO')
+    layout.label(text="两组总控分开：裁切管「杀死+内收」，噪波管「强度+缩放」", icon='INFO')
     layout.label(text="杀死强度只管区域外；区内粒子靠「向内收」多杀", icon='BLANK1')
     box = layout.box()
     box.label(text="噪波边界")

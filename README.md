@@ -150,6 +150,12 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
 > 📖 **完整使用技巧**：[`docs/Cherrivalier粒子控制台使用方案.md`](./docs/Cherrivalier粒子控制台使用方案.md)
 > —— 面板速查（参数 / 阻尼 / 放慢 / 力场 / 多方向 / 烘焙）、常见故障对照，以及底层节点参考。
 
+**部署只需一个文件**：把
+[`addons/cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py)
+放进 Blender 的 `scripts/addons/` 目录，偏好设置 → 插件 → 搜「Cherrivalier」勾选即可。
+**不要复制整个 `addons/` 目录** —— 那里面还有别的插件（含 AI 联调桥），跟本插件无关。
+插件无外部依赖、无资产包、无绝对路径，干净环境实测初始化正常。
+
 1. 装好后 3D 视口按 `N` → 侧栏 **「粒子」** → 看到 **`Cherrivalier 粒子`** 即已加载
 2. **空文件起步**：面板顶部会出现「初始化粒子系统」，点一下建出 4 个节点组、粒子载体、
    6 个控制部件（发射圆盘 / 显示区域 / 发射方向 / 参数控制器 + 两个力场范围球）、20 条参数驱动
@@ -215,6 +221,7 @@ blender-addons/
 │   ├── sketchup_importer.zip            # 包目录，需解压（第三方修改版）
 │   └── io_scene_max/                   # 包目录（第三方 Import MAX，含 blender_manifest.toml）
 ├── docs/              # 生长出来的详细文档（超过阈值才拆，不提前设计）
+│   ├── Cherrivalier粒子控制台使用方案.md   # 使用技巧（面板速查 + 底层参考）
 │   ├── 架构.md
 │   ├── 技术债与重构计划.md
 │   ├── 经验总结.md

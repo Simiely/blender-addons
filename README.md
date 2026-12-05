@@ -16,7 +16,7 @@
 | 4 | **SketchUp Importer** | 导入 `.skp` 模型到 Blender。**第三方插件的 5.x 兼容修改版**（上游 fork：[`Simiely/Sketchup_Importer`](https://github.com/Simiely/Sketchup_Importer) ← [`RedHaloStudio/Sketchup_Importer`](https://github.com/RedHaloStudio/Sketchup_Importer)），含 cp37~cp314 多版二进制 | v0.27.0 | 2.80+ | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) ⚠️ **需解压** |
 | 5 | **Import MAX**<br>Import Autodesk MAX | 导入 `.max`（Autodesk 3ds Max）场景：网格 + 材质，第三方插件的 Blender 4.2+ 兼容版 | v1.9.2 | 4.2+ | [`io_scene_max/`](./addons/io_scene_max) ⚠️ **包目录·第三方** |
 | 6 | **AI 联调桥**<br>AI Bridge | 常驻 socket 桥：AI agent（WorkBuddy / 脚本）直连 Blender 执行 Python。**随 Blender 自启、端口可切换、侧栏显示连接/执行状态、操作日志写入文本块**；协议兼容 `blender-tips` 的 `send.py` | v1.1.0 | 4.2+ | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) |
-| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖；v2.5.23 边界两路独立整体强度；方向空可自由改名；整套整理 / 复制 / 逐套启停（带视觉反馈）| v2.5.23 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
+| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖；v2.5.24 边界两路独立整体强度；方向空可自由改名；整套整理 / 复制 / 逐套启停（视口隐藏+根名标记）| v2.5.24 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
 
 > **状态说明**：✅ 稳定可用　⚠️ **包目录形态**（SketchUp Importer 需解压；Import MAX 是扩展包目录，
 > 安装方式与单文件插件不同，见下文）

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 23),
+    "version": (2, 5, 24),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -1474,6 +1474,19 @@ def _members_of_system(ctrl_ob=None):
     return out
 
 
+def _is_keep_visible(o):
+    """禁用时仍留在视口的对象：根、控制器、方向空、锚点。
+
+    这些是"要操作/要检查"的部件。其余（载体、发射体、显示区域、小球、范围球）
+    禁用时隐藏视口 —— 画面才干净，Outliner 的显示器图标也会关闭，一眼能看出。
+    """
+    if o.get(SYSTEM_ROOT_FLAG) or o.get(DIR_FLAG):
+        return True
+    if o.name == ANCHOR_NAME or o.name.startswith(CTRL_NAME):
+        return True
+    return False
+
+
 def _apply_disabled_look(members, disabled):
     """禁用/启用时的视觉反馈。
 
@@ -1506,6 +1519,18 @@ def _apply_disabled_look(members, disabled):
             elif prop in o.keys():
                 o.hide_render = bool(o[prop])
                 del o[prop]
+        except Exception:
+            pass
+        # 视口可见性：辅助对象禁用时隐藏（Outliner 显示器图标关闭 + 视口不求值）
+        prop_v = "禁用前hide_viewport"
+        try:
+            if disabled and not _is_keep_visible(o):
+                if prop_v not in o.keys():
+                    o[prop_v] = bool(o.hide_viewport)
+                o.hide_viewport = True
+            elif not disabled and prop_v in o.keys():
+                o.hide_viewport = bool(o[prop_v])
+                del o[prop_v]
         except Exception:
             pass
     root = _find_root()

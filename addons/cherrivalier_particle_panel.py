@@ -977,15 +977,19 @@ def _ensure_range_balls():
             out.append(None)
             continue
         if c is not None:
-            for col in list(ob.users_collection):
+            # 幂等：已在目标集合且不在别处就别动。
+            # unlink+link 会让视口的模拟缓存标记为脏，定时器每 0.5s 调用时会
+            # 导致 Simulation Zone 反复重算 —— 视口里粒子看起来一直在跳。
+            if list(ob.users_collection) != [c]:
+                for col in list(ob.users_collection):
+                    try:
+                        col.objects.unlink(ob)
+                    except RuntimeError:
+                        pass
                 try:
-                    col.objects.unlink(ob)
+                    c.objects.link(ob)
                 except RuntimeError:
                     pass
-            try:
-                c.objects.link(ob)
-            except RuntimeError:
-                pass
         try:
             ob.hide_set(False)
         except RuntimeError:

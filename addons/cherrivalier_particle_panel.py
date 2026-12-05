@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 13),
+    "version": (2, 5, 14),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -1403,8 +1403,11 @@ def ensure_multi_direction():
         sw.input_type = 'VECTOR'          # 坑：RNA 默认是 'GEOMETRY'，必须显式设
         sw.location = (3220.0, -2450.0 - 340.0 * i)
         _relink(ng, cmp, "Result", sw, "Switch")
-        _relink(ng, dirs[i], 0, sw, "False")   # 新的更远 ⇒ 用它（False = 条件不成立）
-        _relink(ng, cur_dir, 0, sw, "True")
+        # cmp = LESS_THAN(A=这股距离, B=当前最近距离) ⇒ True 表示「这股更近」。
+        # v2.5.14 修：原来 True 接的是 cur_dir、False 接的是 dirs[i]，正好接反 ——
+        # 「更近的反被丢弃」。单方向工程看不出，多方向时等于永远用最远那股。
+        _relink(ng, dirs[i], 0, sw, "True")
+        _relink(ng, cur_dir, 0, sw, "False")
 
         mn = ng.nodes.new("ShaderNodeMath")
         mn.name = "%s最小.%03d" % (MD_PREFIX, i)

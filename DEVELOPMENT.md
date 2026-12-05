@@ -199,6 +199,7 @@ blender-addons/
 | [定时器里 unlink/link 让视口粒子跳](./docs/问题记录/定时器里unlink-link让视口粒子跳动.md) | 集合成员变动会让模拟缓存脏；周期性回调必须真幂等 |
 | [PNG 哈希误判渲染稳定性](./docs/问题记录/PNG哈希误判渲染稳定性.md) | PNG 元数据每次都不同；比渲染结果要解压 IDAT 比像素 |
 | [改驱动表达式后不重新解析](./docs/问题记录/驱动表达式改完不重新解析.md) | 改旧 driver 的 expression 要再赋一次同值，否则 is_valid=False 按 0 求值 |
+| [多方向就近认主接反](./docs/问题记录/就近认主比较接反.md) | Compare 的 True/False 接反，更近的那股方向永远选不上 |
 
 ## 每次改动的动作清单
 

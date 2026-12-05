@@ -44,6 +44,7 @@ related: []
 |---|---|---|---|---|
 | [插件装好了，偏好设置里却找不到](../问题记录/插件扫描不到-bl_info空行.md) | high | 插件文件已经放进 addons 目录，但偏好设置里完全找不到；addon_utils.enable() 却可能仍返回成功。 | `docs.architecture` | resolved |
 | [改已存在驱动的 expression 后不重新解析，is_valid 停在 False、按 0 求值](../问题记录/驱动表达式改完不重新解析.md) | high | 给杀死的驱动加变量后，边界裁切突然失效、杀死距离恒为 0，但控制台不报任何错；读 driver.is_valid 才是 False。 | `docs.architecture`, `docs.experience-summary` | resolved |
+| [多方向「就近认主」比较与开关接反，更近的那股反而被丢弃](../问题记录/就近认主比较接反.md) | high | 场景里有两个 CTRL_发射方向 空，改其中任意一个都不该是「只有一个在起作用」，但实测第二股方向为空、粒子全朝第一股方向飞。 | `docs.architecture`, `docs.experience-summary` | resolved |
 | [用 PNG 文件哈希判断渲染稳定性，导致一连串错误结论](../问题记录/PNG哈希误判渲染稳定性.md) | high | 同一帧连续渲染 3 次，PNG 文件 SHA256 全部不同，据此判定『渲染不稳定』，并进一步推导出 Blender 缺陷、需要固化几何等错误结论。 | `docs.experience-summary` | resolved |
 | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | high | 关掉实时预览后，光照/颜色等枚举属性停在预览状态，数值/布尔属性正常回退。 | `docs.architecture` | resolved |
 | [关掉预览再打开，调好的外观又被重置了](../问题记录/预览记忆-保存顺序与优先级.md) | high | 用户在预览里调好外观，关掉再打开又回到出厂预设 0.3，两次调整都被冲掉。 | `docs.architecture` | resolved |
@@ -70,6 +71,7 @@ related: []
 | `pitfall.driver-expression-reparse` | [改已存在驱动的 expression 后不重新解析，is_valid 停在 False、按 0 求值](../问题记录/驱动表达式改完不重新解析.md) | explanation | pitfall | resolved |
 | `pitfall.headless-float-assert` | [无头测试断言浮点属性永远失败](../问题记录/无头测试-浮点断言.md) | explanation | pitfall | resolved |
 | `pitfall.headless-viewport` | [无头 -b 模式下能不能测视口相关的功能](../问题记录/无头-视口可测性.md) | explanation | pitfall | resolved |
+| `pitfall.multidirection-nearest-inverted` | [多方向「就近认主」比较与开关接反，更近的那股反而被丢弃](../问题记录/就近认主比较接反.md) | explanation | pitfall | resolved |
 | `pitfall.png-hash-render-stability` | [用 PNG 文件哈希判断渲染稳定性，导致一连串错误结论](../问题记录/PNG哈希误判渲染稳定性.md) | explanation | pitfall | resolved |
 | `pitfall.preview-enum-restore` | [取消实时预览后，枚举属性没还原、数值属性却还原了](../问题记录/预览还原-枚举属性丢失.md) | explanation | pitfall | resolved |
 | `pitfall.preview-restore-order` | [关掉预览再打开，调好的外观又被重置了](../问题记录/预览记忆-保存顺序与优先级.md) | explanation | pitfall | resolved |

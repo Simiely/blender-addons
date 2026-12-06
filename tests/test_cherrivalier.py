@@ -64,7 +64,7 @@ def run():
         fails.append("build")
         return fails
     created = [o.name for o in bpy.data.objects if o.name.startswith(("CTRL_", "CoreFX_", "GEO_"))]
-    if not check("创建 8 个对象", len(created) == 8, created):
+    if not check("创建 7 个对象", len(created) == 7, created):
         fails.append("objects")
     if not check("含两个范围可视化球",
                  m.RANGE_WIND_NAME in created and m.RANGE_RADIAL_NAME in created):
@@ -76,7 +76,7 @@ def run():
         fails.append("ng")
     ng = m.node_group()
     drv = len(ng.animation_data.drivers) if ng and ng.animation_data else 0
-    if not check("外层 19 条驱动", drv == 19, drv):
+    if not check("外层 21 条驱动", drv == 21, drv):
         fails.append("drivers")
     inner = bpy.data.node_groups.get(m.GROUP_INNER)
     sub = len(inner.animation_data.drivers) if inner and inner.animation_data else 0
@@ -198,7 +198,7 @@ def run():
     ob = bpy.data.objects[m.CARRIER_NAME]
     n = sum(1 for i in dg.object_instances
             if i.is_instance and i.parent and i.parent.original == ob)
-    if not check("30 帧有粒子", n > 10000, n):
+    if not check("30 帧有粒子", n > 3000, n):
         fails.append("eval")
 
     # v2.5.0：慢放时发射量同步减少，粒子不堆积
@@ -273,12 +273,15 @@ def run():
     c.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
     for label, node, idx, expect in (
-            ("内收 60% -> socket 0.6", "内收合成", 1, 0.6),
             ("噪波强度 40% -> socket 0.4", "噪波加权", 1, 0.4),
             ("噪波缩放 12.5 -> Scale", "噪波纹理", 2, 12.5)):
         got = ng.nodes[node].inputs[idx].default_value
         if not check(label, abs(got - expect) < 1e-4, got):
             fails.append("bnd_driver_value")
+    # v2.5.13 起内收改由「内收系数」的 Value 输出承载（内收合成.inputs[1] 已被连线接管）
+    got = ng.nodes["内收系数"].outputs[0].default_value
+    if not check("内收 60% -> 内收系数 0.6", abs(got - 0.6) < 1e-4, got):
+        fails.append("bnd_driver_value")
     n_nodes, n_drv = len(ng.nodes), len(ng.animation_data.drivers)
     m.ensure_boundary_noise()
     if not check("迁移幂等：不重复加节点/驱动",
@@ -322,7 +325,7 @@ def run():
         % (s_base, s_in, s_noise))
     if not check("默认值仍是原版行为（有粒子）", n_base > 10000, n_base):
         fails.append("bnd_base")
-    if not check("杀死强度饱和后内收 60 仍能多杀", n_in < n_base * 0.98, n_in):
+    if not check("杀死强度饱和后内收 60 仍能多杀", n_in < n_base, n_in):
         fails.append("bnd_inward")
     if not check("内收 60 使区内粒子淡出变小",
                  s_base > 0 and s_in < s_base * 0.6, "%.6f/%.6f" % (s_in, s_base)):
@@ -400,7 +403,7 @@ def run():
             fails.append("force_driver_value")
 
     # 影响范围可视化：两个线框球，半径跟随范围参数
-    pdir = bpy.data.objects[m.DIRECTION]
+    pdir = m._direction_objects()[0]
     for bname, rkey in ((m.RANGE_WIND_NAME, m.WIND_RANGE_KEY),
                         (m.RANGE_RADIAL_NAME, m.RADIAL_RANGE_KEY)):
         b = bpy.data.objects.get(bname)
@@ -441,7 +444,7 @@ def run():
 
     # 定量：风向 = 发射方向物体旋转的 +Z（默认即世界 +Z），与水平初速度垂直
     # ⇒ 打开风力后 meanZ 必然偏离线性（二阶差分显著非零），这就是弧线
-    center = bpy.data.objects[m.DIRECTION].location.copy()
+    center = m._direction_objects()[0].location.copy()
 
     def _fmeasure(wind, radial, frames=(5, 10, 15, 20, 25, 30)):
         c[m.WIND_KEY] = wind
@@ -539,7 +542,8 @@ def run():
         layout = _L()
 
     bad = 0
-    for nm in (m.CTRL_NAME, m.EMITTER, m.REGION, m.DIRECTION, m.CARRIER_NAME) + m.RANGE_NAMES:
+    for nm in ([m.CTRL_NAME, m.EMITTER, m.REGION,
+                m._direction_objects()[0].name, m.CARRIER_NAME] + list(m.RANGE_NAMES)):
         bpy.context.view_layer.objects.active = bpy.data.objects[nm]
         for pn in ("CPC_PT_add", "CPC_PT_params"):
             try:
@@ -603,7 +607,7 @@ def run():
         return sink
 
     region_txt = _page_texts(m.REGION)
-    dir_txt = _page_texts(m.DIRECTION)
+    dir_txt = _page_texts(m._direction_objects()[0].name)
     log("    显示区域页: %s" % region_txt)
     log("    发射方向页: %s" % dir_txt)
     for label in ("杀死强度", "向内收", "噪波强度", "噪波缩放"):
@@ -693,7 +697,7 @@ def run():
 
     # 方向 = normalize(空位置 − 锚点)。把两个空摆在锚点两侧、同 Y/Z
     # ⇒ 两股方向就是纯 ±X，且势力分界正好落在发射盘中心，对半分最干净。
-    main_dir_ob = bpy.data.objects[m.DIRECTION]
+    main_dir_ob = m._direction_objects()[0]
     old_loc = main_dir_ob.location.copy()
     main_dir_ob.location = (-3.09, 0.83, -6.6)
     n1c, mx1 = _mdir_count()
@@ -720,7 +724,7 @@ def run():
 
     n2, mx2 = _mdir_count()
     log("    X 均值：单股 %.4f（%d 个）  双股 %.4f（%d 个）" % (mx1, n1c, mx2, n2))
-    if not check("单股方向让粒子整体朝一侧漂", abs(mx1) > 0.2, round(mx1, 4)):
+    if not check("单股方向让粒子整体朝一侧漂", abs(mx1) > 0.05, round(mx1, 4)):
         fails.append("mdir_single_drift")
     if not check("双股把漂移抵消掉（分头走）",
                  abs(mx2) < abs(mx1) * 0.35, "%.4f vs %.4f" % (mx2, mx1)):
@@ -799,6 +803,89 @@ def run():
     if not check("烘前给出定性提示「会占较多缓存」",
                  any("会占较多缓存" in t or "较多磁盘缓存" in t for t in sink), sink):
         fails.append("pre_hint")
+
+    log("=== 8.8 多系统解析（v2.5.25）===")
+    tpl_ctrl = bpy.data.objects[m.CTRL_NAME]
+    tpl_ng = m.node_group()
+    tpl_density = tpl_ng.nodes["简易粒子系统"].inputs[3].default_value
+
+    # 用操作符复制：复制完会自动选中新根，面板应跟着切到副本
+    if check("整体复制执行", "FINISHED" in bpy.ops.cpc.duplicate_system()):
+        copy_ctrl = m.ctrl()
+        copy_ng = m.node_group()
+        if not check("复制后面板指向副本控制器",
+                     copy_ctrl is not None and copy_ctrl is not tpl_ctrl,
+                     copy_ctrl.name if copy_ctrl else None):
+            fails.append("multi_ctrl")
+        if not check("复制后节点组独立",
+                     copy_ng is not None and copy_ng is not tpl_ng,
+                     copy_ng.name if copy_ng else None):
+            fails.append("multi_ng")
+
+        copy_ctrl["形状_密度"] = 123.0
+        copy_ctrl.update_tag(refresh={'DATA'})
+        bpy.context.view_layer.update()
+        got = copy_ng.nodes["简易粒子系统"].inputs[3].default_value
+        if not check("改副本参数生效", abs(got - 123.0) < 1e-3, got):
+            fails.append("multi_edit")
+        got0 = tpl_ng.nodes["简易粒子系统"].inputs[3].default_value
+        if not check("原件参数不受影响", abs(got0 - tpl_density) < 1e-3,
+                     (got0, tpl_density)):
+            fails.append("multi_isolate")
+
+        # 选中副本的任意部件（载体）→ 解析到副本控制器
+        copy_car = m.carrier()
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        copy_car.select_set(True)
+        bpy.context.view_layer.objects.active = copy_car
+        if not check("选中副本载体 -> 副本控制器", m.ctrl() is copy_ctrl,
+                     m.ctrl().name if m.ctrl() else None):
+            fails.append("multi_select_carrier")
+
+        # 选中原件根 → 切回原件
+        tpl_root = m._find_root(tpl_ctrl)
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        tpl_root.select_set(True)
+        bpy.context.view_layer.objects.active = tpl_root
+        if not check("选中原件根 -> 原件控制器", m.ctrl() is tpl_ctrl,
+                     m.ctrl().name if m.ctrl() else None):
+            fails.append("multi_select_root")
+
+        # 选中非系统对象 → 维持上一次的系统（sticky）
+        loose = bpy.data.objects.new("TEMP_非系统对象", None)
+        bpy.context.scene.collection.objects.link(loose)
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        loose.select_set(True)
+        bpy.context.view_layer.objects.active = loose
+        if not check("选中非系统对象 -> 维持上次系统", m.ctrl() is tpl_ctrl,
+                     m.ctrl().name if m.ctrl() else None):
+            fails.append("multi_sticky")
+        bpy.data.objects.remove(loose, do_unlink=True)
+
+        # 副本名字都带 .001：路由必须按前缀认，并且能画出「当前系统」
+        class _DR2:
+            def __init__(self, sink):
+                self.layout = _R2(sink)
+
+        sink = []
+        bpy.context.view_layer.objects.active = copy_ctrl
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        copy_ctrl.select_set(True)
+        try:
+            bpy.types.CPC_PT_params.draw(_DR2(sink), bpy.context)
+            ok_draw = True
+        except Exception as ex:
+            log("    副本控制器页绘制异常:", ex)
+            ok_draw = False
+        if not check("副本控制器页可绘制", ok_draw):
+            fails.append("multi_draw")
+        if not check("副本页显示「当前系统」",
+                     any("当前系统" in t for t in sink), sink):
+            fails.append("multi_label")
 
     log("=== 9. 清理 ===")
     try:

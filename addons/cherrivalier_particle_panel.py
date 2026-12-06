@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 24),
+    "version": (2, 5, 25),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -331,8 +331,8 @@ def log(*args):
     print("[Cherrivalier]", *args)
 
 
-def set_progress(cur, total, state=None):
-    c = ctrl()
+def set_progress(cur, total, state=None, ctrl_ob=None):
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     if not c:
         return
     c[CUR_KEY] = int(cur)
@@ -342,8 +342,8 @@ def set_progress(cur, total, state=None):
         c[STAT_KEY] = state
 
 
-def get_progress():
-    c = ctrl()
+def get_progress(ctrl_ob=None):
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     if not c:
         return 0.0, 0, 0, "空闲"
     return (float(c.get(PROG_KEY, 0.0)), int(c.get(CUR_KEY, 0)),
@@ -359,32 +359,163 @@ def redraw_ui():
         pass
 
 
-def ctrl():
+# ---------------- 当前系统解析（v2.5.25）----------------
+# 面板 / 动作按「选中对象所属的系统」工作：选中哪套系统的任意部件就操作哪套；
+# 没选中系统对象时沿用上一次的系统（sticky）；都没有才回退到原始系统。
+# 原始系统（固定名）只留给初始化与旧工程迁移，副本不参与迁移。
+_AUTO = object()
+_active_system = {"ctrl": None}
+
+
+def _tpl_ctrl():
+    """原始系统的控制器（固定名）。初始化 / 迁移只认它。"""
     try:
         return bpy.data.objects.get(CTRL_NAME)
     except Exception:
         return None
 
 
-def carrier():
-    try:
-        return bpy.data.objects.get(CARRIER_NAME)
-    except Exception:
-        return None
-
-
-def modifier():
-    ob = carrier()
-    if ob and MOD_NAME in ob.modifiers:
-        return ob.modifiers[MOD_NAME]
-    return None
-
-
-def node_group():
+def _tpl_ng():
     try:
         return bpy.data.node_groups.get(NG_NAME)
     except Exception:
         return None
+
+
+def _root_of_object(ob):
+    """对象所属系统的根（带「系统根」标记）；不属于系统返回 None。"""
+    if ob is None:
+        return None
+    if ob.get(SYSTEM_ROOT_FLAG):
+        return ob
+    top = ob
+    while top.parent is not None:
+        top = top.parent
+    if top is not ob and top.get(SYSTEM_ROOT_FLAG):
+        return top
+    return None
+
+
+def _ctrl_from_ng(ng):
+    """从节点组的属性驱动反查控制器（按名字前缀，副本也认）。"""
+    try:
+        ad = ng.animation_data
+        if not ad:
+            return None
+        for fc in ad.drivers:
+            for v in fc.driver.variables:
+                for t in v.targets:
+                    ob = getattr(t, "id", None)
+                    if ob is not None and getattr(ob, "name", "").startswith(CTRL_NAME):
+                        return ob
+    except Exception:
+        pass
+    return None
+
+
+def _ctrl_of_object(ob):
+    """对象 → 所属系统的控制器。根 / 任意部件 / 载体都认。"""
+    if ob is None:
+        return None
+    if ob.name.startswith(CTRL_NAME):
+        return ob
+    root = _root_of_object(ob)
+    if root is not None:
+        stack = list(root.children)
+        while stack:
+            o = stack.pop()
+            if o.name.startswith(CTRL_NAME):
+                return o
+            # 控制器被改名时：从载体节点组的驱动反查
+            for m in o.modifiers:
+                ng = getattr(m, "node_group", None)
+                if (m.type == 'NODES' and ng is not None
+                        and ng.name.startswith(NG_NAME)):
+                    co = _ctrl_from_ng(ng)
+                    if co is not None:
+                        return co
+            stack.extend(o.children)
+    for m in ob.modifiers:
+        ng = getattr(m, "node_group", None)
+        if (m.type == 'NODES' and ng is not None
+                and ng.name.startswith(NG_NAME)):
+            return _ctrl_from_ng(ng)
+    return None
+
+
+def _valid_ctrl(ob):
+    if ob is None:
+        return None
+    try:
+        cur = bpy.data.objects.get(ob.name)
+    except Exception:
+        return None
+    return cur if cur is ob else None
+
+
+def _resolve_ctrl():
+    """当前系统 = 活动对象 > 其他选中对象 > 上次的系统 > 原始系统。"""
+    try:
+        candidates = [bpy.context.active_object] + list(bpy.context.selected_objects)
+    except Exception:
+        candidates = []
+    seen = set()
+    for ob in candidates:
+        if ob is None or ob.name in seen:
+            continue
+        seen.add(ob.name)
+        co = _ctrl_of_object(ob)
+        if co is not None:
+            _active_system["ctrl"] = co
+            return co
+    co = _valid_ctrl(_active_system["ctrl"])
+    if co is not None:
+        return co
+    return _tpl_ctrl()
+
+
+def _set_active_ctrl(ob):
+    """外部动作（如整体复制）主动切换当前系统。"""
+    _active_system["ctrl"] = _valid_ctrl(ob)
+
+
+def _ng_of_ctrl(co):
+    ob, m = _carrier_of(co)
+    return m.node_group if m is not None else None
+
+
+def ctrl():
+    try:
+        return _resolve_ctrl()
+    except Exception:
+        return None
+
+
+def _modifier_of(ob):
+    if ob is None:
+        return None
+    m = ob.modifiers.get(MOD_NAME)
+    if m is not None and m.type == 'NODES':
+        return m
+    for m in ob.modifiers:
+        if (m.type == 'NODES' and m.node_group is not None
+                and m.node_group.name.startswith(NG_NAME)):
+            return m
+    return None
+
+
+def carrier():
+    ob, _m = _carrier_of(ctrl())
+    return ob
+
+
+def modifier():
+    return _modifier_of(carrier())
+
+
+def node_group():
+    m = modifier()
+    return m.node_group if m is not None else None
 
 
 def group_node(ng=None):
@@ -406,7 +537,8 @@ def socket_of(name, ng=None):
 
 def check_sockets():
     """启动校验：被驱动的 socket 名字是否还在期望位置。返回问题列表。"""
-    grp = group_node()
+    ng = _tpl_ng()
+    grp = group_node(ng) if ng is not None else None
     if grp is None:
         return []
     problems = []
@@ -436,8 +568,8 @@ def cache_dir():
     return bpy.path.abspath(mod.bake_directory)
 
 
-def bake_range():
-    c = ctrl()
+def bake_range(ctrl_ob=None):
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     try:
         scene_end = int(bpy.context.scene.frame_end)
     except Exception:
@@ -447,14 +579,14 @@ def bake_range():
     return (s, e) if e >= s else (s, s)
 
 
-def signature():
-    c = ctrl()
+def signature(ctrl_ob=None):
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     if not c:
         return ""
     vals = [round(float(c.get(k, 0.0)), 5) for k in SIG_KEYS]
-    s, e = bake_range()
+    s, e = bake_range(c)
     # socket 的实际值也进签名：手改修改器面板后能被识别成"过期"
-    sock = socket_of(DAMP_NAME)
+    sock = socket_of(DAMP_NAME, _ng_of_ctrl(c))
     damp = round(float(sock.default_value), 8) if sock is not None else 0.0
     return "|".join(str(v) for v in vals) + "|%d|%d|%.8f" % (s, e, damp)
 
@@ -491,16 +623,17 @@ def cache_size_bytes():
     if not mod or not d or not os.path.isdir(d):
         return 0
     try:
-        key = tuple((b.bake_id,
-                     _dir_mtime(os.path.join(d, str(b.bake_id), "blobs")),
-                     _dir_mtime(os.path.join(d, str(b.bake_id), "meta")))
-                    for b in mod.bakes)
+        key = (d, tuple((b.bake_id,
+                         _dir_mtime(os.path.join(d, str(b.bake_id), "blobs")),
+                         _dir_mtime(os.path.join(d, str(b.bake_id), "meta")))
+                        for b in mod.bakes))
     except Exception:
         key = None
     if key is not None and _size_probe["key"] == key:
         return _size_probe["val"]
     if _busy.get("flag"):
-        return _size_probe["val"]        # 烘焙中不扫
+        # 烘焙中不扫；只有缓存属于当前这套系统时才复用上次的值
+        return _size_probe["val"] if _size_probe["key"] == key else 0
     total = 0
     for b in mod.bakes:
         base = os.path.join(d, str(b.bake_id))
@@ -573,8 +706,8 @@ def disk_baked():
     if not mod or not d or not os.path.isdir(d):
         return False
     try:
-        key = tuple((b.bake_id, os.path.getmtime(os.path.join(d, str(b.bake_id))))
-                    for b in mod.bakes)
+        key = (d, tuple((b.bake_id, os.path.getmtime(os.path.join(d, str(b.bake_id))))
+                        for b in mod.bakes))
     except OSError:
         key = None
     if key is not None and _disk_probe["key"] == key:
@@ -597,6 +730,7 @@ def disk_baked():
 
 def invalidate_bake_state():
     _disk_probe["key"] = None
+    _size_probe["key"] = None
 
 
 def is_baked():
@@ -605,20 +739,20 @@ def is_baked():
     return disk_baked()
 
 
-def needs_bake():
-    c = ctrl()
+def needs_bake(ctrl_ob=None):
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     if not c:
         return False
     if not is_baked():
         return True
-    return str(c.get(SIG_KEY, "")) != signature()
+    return str(c.get(SIG_KEY, "")) != signature(c)
 
 
-def fix_meta_dirs():
-    mod = modifier()
-    d = cache_dir()
-    if not mod or not d:
+def fix_meta_dirs(mod=None):
+    mod = mod if mod is not None else modifier()
+    if not mod or not mod.bake_directory:
         return
+    d = bpy.path.abspath(mod.bake_directory)
     for b in mod.bakes:
         for sub in (os.path.join(d, str(b.bake_id), "meta"),
                     os.path.join(d, str(b.bake_id), "blobs"),
@@ -629,12 +763,13 @@ def fix_meta_dirs():
                 pass
 
 
-def bake_cache(start=None, end=None):
-    ob, mod = carrier(), modifier()
+def bake_cache(start=None, end=None, ctrl_ob=None):
+    co = ctrl_ob if ctrl_ob is not None else ctrl()
+    ob, mod = _carrier_of(co)
     if not ob or not mod:
         return False
     sc = bpy.context.scene
-    s, e = bake_range()
+    s, e = bake_range(co)
     if start is not None:
         s = int(start)
     if end is not None:
@@ -671,9 +806,9 @@ def bake_cache(start=None, end=None):
                 sc.frame_set(old[2])
             except Exception:
                 pass
-        c = ctrl()
+        c = co
         if c:
-            c[SIG_KEY] = signature()
+            c[SIG_KEY] = signature(c)
         return True
     except Exception as ex:
         log("烘焙失败:", ex)
@@ -683,8 +818,9 @@ def bake_cache(start=None, end=None):
         _busy["flag"] = False
 
 
-def clear_cache():
-    ob, mod = carrier(), modifier()
+def clear_cache(ctrl_ob=None):
+    co = ctrl_ob if ctrl_ob is not None else ctrl()
+    ob, mod = _carrier_of(co)
     if not ob or not mod:
         return False
     try:
@@ -692,9 +828,9 @@ def clear_cache():
                                        selected_objects=[ob],
                                        selected_editable_objects=[ob]):
             bpy.ops.object.simulation_nodes_cache_delete()
-        fix_meta_dirs()
+        fix_meta_dirs(mod)
         invalidate_bake_state()
-        c = ctrl()
+        c = co
         if c and SIG_KEY in c.keys():
             c[SIG_KEY] = ""
         return True
@@ -704,9 +840,9 @@ def clear_cache():
 
 
 # ---------------- 阻尼（空气阻力）----------------
-def damp_k():
+def damp_k(ctrl_ob=None):
     """节点组的真实阻尼系数（0..0.005）"""
-    c = ctrl()
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     if not c:
         return 0.0
     return max(0.0, float(c.get(DAMP_KEY, 0.0))) / DAMP_STEP
@@ -801,7 +937,7 @@ def _relink(ng, a, ai, b, bi):
 
 def ensure_damping_param():
     """初始化阻尼参数：建属性、设范围、清掉历史驱动（现由 apply_damping 直接写）"""
-    c, ng = ctrl(), node_group()
+    c, ng = _tpl_ctrl(), _tpl_ng()
     if not c or not ng:
         return False
     if socket_of(DAMP_NAME, ng) is None:
@@ -820,12 +956,13 @@ def ensure_damping_param():
     return True
 
 
-def apply_damping():
+def apply_damping(ctrl_ob=None):
     """把面板值写进节点组；返回是否真的改了（改了就必须清缓存）"""
-    sock = socket_of(DAMP_NAME)
+    co = ctrl_ob if ctrl_ob is not None else ctrl()
+    sock = socket_of(DAMP_NAME, _ng_of_ctrl(co))
     if sock is None:
         return False
-    want = damp_k()
+    want = damp_k(co)
     if abs(float(sock.default_value) - want) < 1e-9:
         return False
     sock.default_value = want
@@ -834,8 +971,8 @@ def apply_damping():
 
 
 # ---------------- 整体放慢 ----------------
-def time_scale():
-    c = ctrl()
+def time_scale(ctrl_ob=None):
+    c = ctrl_ob if ctrl_ob is not None else ctrl()
     try:
         v = float(c.get(SCALE_KEY, 1.0)) if c else 1.0
     except (TypeError, ValueError):
@@ -845,7 +982,7 @@ def time_scale():
 
 def ensure_scale_ui():
     """旧工程迁移：给速度系数补自定义属性 UI 元数据（滑块能拖、手输不被夹）。"""
-    c = ctrl()
+    c = _tpl_ctrl()
     if not c:
         return False
     return _set_prop_ui(c, SCALE_KEY, SCALE_UI)
@@ -858,8 +995,8 @@ def ensure_emit_scale():
     这样旧工程不用重建系统、不用手改驱动，加载新插件后自动获得 v2.5.0 行为。
     **只做这一件事**：其他迁移请挂到 ensure_migrations()，别塞进这里。
     """
-    ng = node_group()
-    c = ctrl()
+    ng = _tpl_ng()
+    c = _tpl_ctrl()
     if not ng or not c or not ng.animation_data:
         return False
     path = 'nodes["简易粒子系统"].inputs[3].default_value'
@@ -917,7 +1054,7 @@ def ensure_boundary_noise():
     三个新属性默认 0/0/5，附加距离恒为 0，迁移后画面与迁移前完全一致。
     节点规格与「生成区」（tools/export_nodes.py 产出的代码）逐项对应，别只改一边。
     """
-    c, ng = ctrl(), node_group()
+    c, ng = _tpl_ctrl(), _tpl_ng()
     if not c or not ng:
         return False
     fade = ng.nodes.get("区域淡出")
@@ -1101,7 +1238,7 @@ def ensure_boundary_boost():
 
     必须排在 ensure_boundary_noise 之前：先清理，再按新规格补驱动。
     """
-    c, ng = ctrl(), node_group()
+    c, ng = _tpl_ctrl(), _tpl_ng()
     if not c or not ng:
         return False
     if socket_of(DAMP_NAME, ng) is None:
@@ -1127,14 +1264,15 @@ def ensure_boundary_boost():
 
     return True
 
-def _ensure_range_balls():
+def _ensure_range_balls(ctrl_ob=None):
     """建/挂两个「影响范围」可视化球（Empty，线框球），返回 (风球, 径向球)。
 
     空物体不进渲染，只在视口里提示作用边界；半径由 driver 跟随范围参数。
     父级挂在 CTRL_发射方向 上 ⇒ 力场中心移到哪，球就跟到哪。
     幂等：已存在就只补挂载关系，不重复建。
     """
-    dirs = _direction_objects()
+    co = ctrl_ob if ctrl_ob is not None else _tpl_ctrl()
+    dirs = _direction_objects(co)
     parent = dirs[0] if dirs else bpy.data.objects.get(DIRECTION)
     c = coll()
     out = []
@@ -1192,7 +1330,7 @@ def ensure_force_field():
     附加加速度恒为 0，迁移后画面与迁移前完全一致。
     节点规格与「生成区」（tools/export_nodes.py 产出）逐项对应，别只改一边。
     """
-    c, ng = ctrl(), node_group()
+    c, ng = _tpl_ctrl(), _tpl_ng()
     if not c or not ng:
         return False
     pos = ng.nodes.get("粒子位置")
@@ -1213,7 +1351,7 @@ def ensure_force_field():
 
     # ② 影响范围可视化球 + 半径驱动。必须放在快速路径之前 ——
     # 否则「节点齐全但球没建」的老工程会一直走快速路径，球永远出不来。
-    balls = _ensure_range_balls()
+    balls = _ensure_range_balls(c)
     _install_range_ball_drivers(c, balls)
 
     # ③ 快速路径
@@ -1311,7 +1449,7 @@ def ensure_force_field():
     return True
 
 
-def _direction_objects():
+def _direction_objects(ctrl_ob=None):
     """参与发射方向的空，最多 MAX_DIRECTION 个。
 
     两条识别路（任一成立即算），不再依赖固定名字：
@@ -1321,13 +1459,23 @@ def _direction_objects():
 
     锚点（方向锚点）不是方向，显式排除。排序保证主方向在最前
     （它同时是力场中心与范围球的父级）。
+    给定 ctrl_ob 时只取这套系统的方向（另加不属于任何系统的松散方向）。
     """
     found = []
     for ob in bpy.data.objects:
-        if ob.type != 'EMPTY' or ob.name == ANCHOR_NAME:
+        if ob.type != 'EMPTY' or ob.name.startswith(ANCHOR_NAME):
             continue
-        if ob.get(DIR_FLAG) or ob.name == DIRECTION or ob.name.startswith(DIRECTION + "."):
+        if (ob.get(DIR_FLAG) or ob.name == DIRECTION
+                or ob.name.startswith(DIRECTION + ".")
+                or ob.name.startswith(DIR_PREFIX)):
             found.append(ob)
+    if ctrl_ob is not None:
+        try:
+            members = set(_members_of_system(ctrl_ob))
+        except Exception:
+            members = set()
+        found = [ob for ob in found
+                 if ob in members or _root_of_object(ob) is None]
     # 主方向优先（靠标记，不靠名字）；其余按名字排
     found.sort(key=lambda o: (0 if o.get(DIR_PRIMARY) else 1, o.name))
     return found[:MAX_DIRECTION]
@@ -1346,7 +1494,7 @@ def ensure_object_spaces():
       · 距离 = |粒子局部位置 − 空相对位置| ⇒ 也随平移不变。
     载体默认在原点，RELATIVE 与 ORIGINAL 等价 ⇒ 本迁移不改变现有画面。
     """
-    ng = node_group()
+    ng = _tpl_ng()
     if not ng:
         return False
     changed = []
@@ -1379,9 +1527,10 @@ def ensure_direction_naming():
     幂等：都已带标记、且没有旧名前缀时直接返回（定时器每 0.5 秒会调）。
     """
     objs = [ob for ob in bpy.data.objects
-            if ob.type == 'EMPTY' and ob.name != ANCHOR_NAME
+            if ob.type == 'EMPTY' and not ob.name.startswith(ANCHOR_NAME)
             and (ob.get(DIR_FLAG) or ob.name == DIRECTION
-                 or ob.name.startswith(DIRECTION + "."))]
+                 or ob.name.startswith(DIRECTION + ".")
+                 or ob.name.startswith(DIR_PREFIX))]
     if not objs:
         return False
 
@@ -1420,10 +1569,10 @@ def ensure_direction_naming():
 
     if touched:
         try:
-            ob = ctrl()
+            ob = _tpl_ctrl()
             if ob:
                 ob.update_tag(refresh={'DATA'})
-            ng = node_group()
+            ng = _tpl_ng()
             if ng:
                 ng.update_tag()
         except Exception:
@@ -1431,26 +1580,55 @@ def ensure_direction_naming():
     return True
 
 
-def _system_members(include_root=True):
-    """粒子系统包含的全部对象（可用于整体选择 / 复制 / 移动）。"""
+def _system_members(include_root=True, ctrl_ob=_AUTO):
+    """粒子系统包含的全部对象（可用于整体选择 / 复制 / 移动）。
+
+    ctrl_ob 给定时只收集那套系统（根 + 子孙 + 松散方向空）；
+    None 表示没有控制器，退回按固定名找原始系统。
+    """
+    co = ctrl() if ctrl_ob is _AUTO else ctrl_ob
     out = []
-    if include_root:
-        r = _find_root()
-        if r is not None:
-            out.append(r)
-    for n in (CTRL_NAME, EMITTER, REGION, CARRIER_NAME, BALL_OBJ,
-              ANCHOR_NAME, RANGE_WIND_NAME, RANGE_RADIAL_NAME):
-        ob = bpy.data.objects.get(n)
-        if ob is not None and ob not in out:
-            out.append(ob)
-    for ob in _direction_objects():
-        if ob not in out:
-            out.append(ob)
+    if co is not None:
+        for o in _members_of_system(co):
+            if o not in out:
+                out.append(o)
+        # 还没整理过的原始系统：层次结构还不存在，按固定名补齐部件
+        # （副本在创建时就重建了父级，不会走到这里）
+        if co.name == CTRL_NAME and _root_of_object(co) is None:
+            for n in (EMITTER, REGION, CARRIER_NAME, BALL_OBJ, ANCHOR_NAME,
+                      RANGE_WIND_NAME, RANGE_RADIAL_NAME):
+                ob = bpy.data.objects.get(n)
+                if ob is not None and ob not in out:
+                    out.append(ob)
+        for o in _direction_objects(co):
+            if o not in out:
+                out.append(o)
+    else:
+        if include_root:
+            r = _find_root(None)
+            if r is not None:
+                out.append(r)
+        for n in (CTRL_NAME, EMITTER, REGION, CARRIER_NAME, BALL_OBJ,
+                  ANCHOR_NAME, RANGE_WIND_NAME, RANGE_RADIAL_NAME):
+            ob = bpy.data.objects.get(n)
+            if ob is not None and ob not in out:
+                out.append(ob)
+        for ob in _direction_objects():
+            if ob not in out:
+                out.append(ob)
+    if not include_root:
+        out = [o for o in out if not o.get(SYSTEM_ROOT_FLAG)]
     return out
 
 
-def _find_root():
-    """找整包根：优先按自定义标记，名字只是兜底（禁用时名字会带前缀）。"""
+def _find_root(ctrl_ob=_AUTO):
+    """找整包根：优先沿控制器父级；没有控制器时按标记 / 名字兜底。"""
+    co = ctrl() if ctrl_ob is _AUTO else ctrl_ob
+    if co is not None:
+        root = _root_of_object(co)
+        if root is not None:
+            return root
+        return co.parent
     for ob in bpy.data.objects:
         if ob.get(SYSTEM_ROOT_FLAG):
             return ob
@@ -1462,7 +1640,7 @@ def _members_of_system(ctrl_ob=None):
     co = ctrl_ob if ctrl_ob is not None else ctrl()
     if co is None:
         return []
-    root = co.parent or _find_root()
+    root = _root_of_object(co) or co.parent
     if root is None:
         return [co]
     out = [root]
@@ -1482,7 +1660,7 @@ def _is_keep_visible(o):
     """
     if o.get(SYSTEM_ROOT_FLAG) or o.get(DIR_FLAG):
         return True
-    if o.name == ANCHOR_NAME or o.name.startswith(CTRL_NAME):
+    if o.name.startswith(ANCHOR_NAME) or o.name.startswith(CTRL_NAME):
         return True
     return False
 
@@ -1533,7 +1711,7 @@ def _apply_disabled_look(members, disabled):
                 del o[prop_v]
         except Exception:
             pass
-    root = _find_root()
+    root = next((o for o in members if o.get(SYSTEM_ROOT_FLAG)), None)
     if root is not None:
         try:
             nm = root.name
@@ -1545,17 +1723,20 @@ def _apply_disabled_look(members, disabled):
             pass
 
 
-def ensure_system_root():
+def ensure_system_root(ctrl_ob=None):
     """把所有系统对象挂到一个根 Empty（`粒子系统_根`）下。
 
     根固定在原点、不带变换，所以父级化不改变任何现有画面；
     之后「选中根」就等于选中整套，移动 / 复制都方便。
     已有父级的对象（范围球挂在方向空下）保持原样。
+
+    ctrl_ob 为目标系统（副本也认）；None = 按固定名整理原始系统（迁移用）。
     """
     c = coll()
     if c is None:
         return False
-    root = _find_root()
+    co = ctrl_ob if ctrl_ob is not None else _tpl_ctrl()
+    root = _find_root(co) if co is not None else bpy.data.objects.get(SYSTEM_ROOT)
     if root is None:
         root = bpy.data.objects.new(SYSTEM_ROOT, None)
         root.empty_display_type = 'PLAIN_AXES'
@@ -1564,7 +1745,7 @@ def ensure_system_root():
     if not root.get(SYSTEM_ROOT_FLAG):
         root[SYSTEM_ROOT_FLAG] = True
     changed = 0
-    for ob in _system_members(include_root=False):
+    for ob in _system_members(include_root=False, ctrl_ob=co):
         if ob is root or ob.parent is not None:
             continue
         mw = ob.matrix_world.copy()
@@ -1573,7 +1754,7 @@ def ensure_system_root():
         ob.matrix_world = mw
         changed += 1
     if changed:
-        log("粒子系统已整理：%d 个对象挂到「%s」下" % (changed, SYSTEM_ROOT))
+        log("粒子系统已整理：%d 个对象挂到「%s」下" % (changed, root.name))
     return True
 
 
@@ -1671,18 +1852,19 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
     """
     import mathutils
 
-    ensure_system_root()
+    co = ctrl()
+    ensure_system_root(co)
     ensure_migrations()
     src_ng = node_group()
     if src_ng is None:
         return False, "找不到 %s" % NG_NAME, None
 
-    members = _system_members(include_root=True)
+    members = _system_members(include_root=True, ctrl_ob=co)
     if not members:
         return False, "没有可复制的对象", None
 
     new_ng = src_ng.copy()
-    new_ng.name = NG_NAME + "_副本"
+    new_ng.name = src_ng.name + "_副本"
 
     mapping = {}
     new_objs = []
@@ -1784,7 +1966,7 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
                 pass
 
     # 整体平移（只动根，子级跟着走）
-    new_root = mapping.get(_find_root())
+    new_root = mapping.get(_find_root(co))
     if new_root is not None:
         new_root.location = (new_root.location[0] + offset[0],
                              new_root.location[1] + offset[1],
@@ -1796,7 +1978,7 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
                             dup.location[1] + offset[1],
                             dup.location[2] + offset[2])
 
-    # 让新组的多方向链路按新名字重建
+    # 让新组的多方向链路按新名字重建（副本的引用已在上面按映射重指）
     new_ng["多方向_对象"] = ""
 
     try:
@@ -1804,6 +1986,11 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
         bpy.context.view_layer.update()
     except Exception:
         pass
+
+    # 复制完自动把面板切到新系统（用户不用再手动选中）
+    new_ctrl = mapping.get(co)
+    if new_ctrl is not None:
+        _set_active_ctrl(new_ctrl)
 
     log("已复制整套粒子系统：%d 个对象，节点组「%s」" % (len(new_objs), new_ng.name))
     return True, "已复制 %d 个对象" % len(new_objs), (new_root.name if new_root else None)
@@ -1818,7 +2005,7 @@ def ensure_direction_anchor():
 
     幂等：`合并 XYZ` 已接线就直接返回。锚点初始位置取原常量值，迁移后画面不变。
     """
-    c, ng = ctrl(), node_group()
+    c, ng = _tpl_ctrl(), _tpl_ng()
     if not c or not ng:
         return False
     anchor = ng.nodes.get("合并 XYZ")
@@ -1878,8 +2065,9 @@ def ensure_multi_direction():
 
     为什么放在迁移层：方向空数量由用户动态加减，生成区只能是固定节点树。
     这里按当前找到的对象**整条重建**，靠 `多方向_对象` 标记走快速路径，幂等。
+    迁移只作用于原始系统 —— 副本的链路在「整体复制」时已按映射重指。
     """
-    ng = node_group()
+    ng = _tpl_ng()
     if not ng:
         return False
     anchor = ng.nodes.get("合并 XYZ")
@@ -1889,7 +2077,7 @@ def ensure_multi_direction():
     if not all((anchor, pos, base_dir, scale_node)):
         return False
 
-    objs = _direction_objects()
+    objs = _direction_objects(_tpl_ctrl())
     want = "|".join(o.name for o in objs)
 
     # ① 快速路径：接的还是这批对象就别动（定时器每 0.5 秒会调）
@@ -2010,11 +2198,11 @@ def set_time_scale(scale):
     c[SCALE_KEY] = v
     c.update_tag(refresh={'DATA'})
     invalidate_bake_state()
-    return True, "整体放慢 → %s（位移与发射量同步缩放；需清缓存重算）" % _slow_label()
+    return True, "整体放慢 → %s（位移与发射量同步缩放；需清缓存重算）" % _slow_label(c)
 
 
-def _slow_label():
-    cur = time_scale()
+def _slow_label(ctrl_ob=None):
+    cur = time_scale(ctrl_ob)
     pct = cur * 100
     if pct >= 1:
         return "%d%% 速度" % round(pct)
@@ -2029,7 +2217,7 @@ def _slow_label():
 DAMP_DEBOUNCE = 0.8
 TIMER_VER = 5
 TIMER_NS = "cherrivalier_damp_ver"
-_damp_state = {"last": 0.0, "stamp": 0.0, "done": 0.0}
+_damp_state = {"ctrl": "", "last": 0.0, "stamp": 0.0, "done": 0.0}
 
 
 def damp_pending():
@@ -2066,10 +2254,15 @@ def _damp_auto():
         if _busy["flag"]:
             return 0.5
         c = ctrl()
-        sock = socket_of(DAMP_NAME)
+        sock = socket_of(DAMP_NAME, _ng_of_ctrl(c))
         if c is None or sock is None:
             return 0.5
-        want = damp_k()
+        # 切换系统时重新计时：不能把 A 的待应用值写到 B 的节点组上
+        if _damp_state["ctrl"] != c.name:
+            _damp_state["ctrl"] = c.name
+            _damp_state["last"] = damp_k(c)
+            _damp_state["stamp"] = 0.0
+        want = damp_k(c)
         cur = float(sock.default_value)
         if abs(want - cur) < 1e-9:
             _damp_state["stamp"] = 0.0
@@ -2083,7 +2276,7 @@ def _damp_auto():
             return 0.5
         sock.default_value = want
         invalidate_bake_state()
-        clear_cache()
+        clear_cache(c)
         _damp_state["done"] = want
         log("阻尼自动应用: k=%.5f（缓存已清）" % want)
         redraw_ui()
@@ -3599,7 +3792,7 @@ def install_drivers(c, ng):
 
 def build_system():
     """在当前文件里从零搭一套粒子系统（节点树由同目录 .py 模块用代码构建）"""
-    if node_group() is not None:
+    if _tpl_ng() is not None:
         return False, "当前文件已有 %s，无需初始化" % NG_NAME
     try:
         built = build_nodes()
@@ -3689,7 +3882,7 @@ def build_system():
     # 绑定
     for node_name, obj_name in ((NODE_EMITTER, EMITTER),
                                 (NODE_REGION, REGION),
-                                (NODE_DIRECTION, DIRECTION)):
+                                (NODE_DIRECTION, dir_primary)):
         node = ng.nodes.get(node_name)
         ob = bpy.data.objects.get(obj_name)
         if node is None or ob is None:
@@ -3726,7 +3919,7 @@ def build_system():
     except Exception as ex:
         log("迁移失败:", ex)
     try:
-        apply_damping()
+        apply_damping(ctrl_ob)
     except Exception as ex:
         log("阻尼初始化失败:", ex)
     try:
@@ -3819,6 +4012,11 @@ def add_control(kind, name=None):
     c.objects.link(ob)
     if kind == 'REGION':
         ob.scale = (1.0, 1.0, 0.25)
+    if kind == 'DIRECTION':
+        # 标记随对象走：之后改名 / Shift+D 仍能被识别成一股方向
+        ob[DIR_FLAG] = True
+        if not any(o.get(DIR_PRIMARY) for o in bpy.data.objects):
+            ob[DIR_PRIMARY] = True
     ob.show_name = True
     ob.display_type = 'WIRE'
     return True, "已添加 %s" % ob.name
@@ -3898,11 +4096,14 @@ class CPC_OT_assemble(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        ok = ensure_system_root()
+        co = ctrl()
+        ok = ensure_system_root(co)
         if not ok:
             return {'CANCELLED'}
-        n = len(_system_members(include_root=False))
-        self.report({'INFO'}, "已整理 %d 个对象到「%s」" % (n, SYSTEM_ROOT))
+        n = len(_system_members(include_root=False, ctrl_ob=co))
+        root = _find_root(co)
+        self.report({'INFO'}, "已整理 %d 个对象到「%s」"
+                    % (n, root.name if root else SYSTEM_ROOT))
         return {'FINISHED'}
 
 
@@ -4078,21 +4279,25 @@ class CPC_OT_bake(bpy.types.Operator):
     _start = 0
     _end = 0
 
+    _ctrl = None
     _via_confirm = False
 
     def execute(self, context):
         # 从二次确认弹窗回来时启动模态；否则（无窗口调用）走同步烘焙
         if self._via_confirm:
             return self._begin(context)
-        s, e = bake_range()
-        set_progress(0, max(1, e - s), "写入磁盘…")
-        ok = bake_cache()
-        set_progress(e - s, max(1, e - s), "完成" if ok else "失败")
+        if self._ctrl is None:
+            self._ctrl = ctrl()
+        s, e = bake_range(self._ctrl)
+        set_progress(0, max(1, e - s), "写入磁盘…", self._ctrl)
+        ok = bake_cache(ctrl_ob=self._ctrl)
+        set_progress(e - s, max(1, e - s), "完成" if ok else "失败", self._ctrl)
         self.report({'INFO'} if ok else {'ERROR'}, "烘焙完成" if ok else "烘焙失败")
         return {'FINISHED'} if ok else {'CANCELLED'}
 
     def invoke(self, context, event):
-        ob, mod = carrier(), modifier()
+        self._ctrl = ctrl()
+        ob, mod = _carrier_of(self._ctrl)
         if not ob or not mod:
             self.report({'ERROR'}, "找不到粒子载体")
             return {'CANCELLED'}
@@ -4110,12 +4315,14 @@ class CPC_OT_bake(bpy.types.Operator):
         return self._begin(context)
 
     def _begin(self, context):
-        s, e = bake_range()
-        clear_cache()
+        if self._ctrl is None:
+            self._ctrl = ctrl()
+        s, e = bake_range(self._ctrl)
+        clear_cache(self._ctrl)
         self._start, self._end = s, e
         self._cur = s
         _busy["flag"] = True
-        set_progress(0, max(1, e - s), "预热中 %d/%d" % (s, e))
+        set_progress(0, max(1, e - s), "预热中 %d/%d" % (s, e), self._ctrl)
         try:
             context.scene.frame_set(s)
         except Exception as ex:
@@ -4142,7 +4349,7 @@ class CPC_OT_bake(bpy.types.Operator):
         except Exception:
             pass
         set_progress(self._cur - self._start, total,
-                     "预热中 %d/%d" % (self._cur, self._end))
+                     "预热中 %d/%d" % (self._cur, self._end), self._ctrl)
         redraw_ui()
         if self._cur >= self._end:
             return self._finish(context, cancelled=False)
@@ -4158,13 +4365,13 @@ class CPC_OT_bake(bpy.types.Operator):
             self._timer = None
         if cancelled:
             _busy["flag"] = False
-            set_progress(0, 1, "已取消")
+            set_progress(0, 1, "已取消", self._ctrl)
             redraw_ui()
             return {'CANCELLED'}
-        set_progress(1, 1, "写入磁盘…")
+        set_progress(1, 1, "写入磁盘…", self._ctrl)
         redraw_ui()
-        ok = bake_cache()
-        set_progress(1, 1, "完成" if ok else "写入失败")
+        ok = bake_cache(ctrl_ob=self._ctrl)
+        set_progress(1, 1, "完成" if ok else "写入失败", self._ctrl)
         _busy["flag"] = False
         redraw_ui()
         return {'FINISHED'} if ok else {'CANCELLED'}
@@ -4176,6 +4383,36 @@ def _select_button(row, name):
     op = row.operator("cpc.select", text="",
                       icon='RESTRICT_SELECT_OFF')
     op.name = name
+
+
+def _role_of_name(name):
+    """按名字前缀判断部件角色；副本（带 .001 后缀）也认。"""
+    if name.startswith(CTRL_NAME):
+        return 'CTRL'
+    if name.startswith(EMITTER):
+        return 'EMITTER'
+    if name.startswith(REGION):
+        return 'REGION'
+    if name.startswith(CARRIER_NAME):
+        return 'CARRIER'
+    if name.startswith(RANGE_WIND_NAME):
+        return 'RANGE_WIND'
+    if name.startswith(RANGE_RADIAL_NAME):
+        return 'RANGE_RADIAL'
+    return None
+
+
+def _carriers_of_ng(ng):
+    """共用同一个节点组的载体（正常只有 1 个；Shift+D 载体才会出现多个）。"""
+    out = []
+    if ng is None:
+        return out
+    for ob in bpy.data.objects:
+        for m in ob.modifiers:
+            if m.type == 'NODES' and m.node_group is ng:
+                out.append(ob)
+                break
+    return out
 
 
 def _draw_params(layout, c, keys):
@@ -4261,6 +4498,10 @@ class CPC_PT_add(bpy.types.Panel):
                      icon='EMPTY_ARROWS').kind = 'DIRECTION'
         col.operator("cpc.add_control", text="参数控制器",
                      icon='EMPTY_DATA').kind = 'CTRL'
+        co = ctrl()
+        if co is not None and co.name != CTRL_NAME:
+            layout.label(text="当前是副本；「添加内容」仍只作用于原始系统",
+                         icon='INFO')
 
         box = layout.box()
         box.label(text="节点组引用的对象", icon='LINKED')
@@ -4275,13 +4516,12 @@ class CPC_PT_add(bpy.types.Panel):
 
         box.separator()
         box.label(text="系统对象", icon='OUTLINER_OB_EMPTY')
-        for nm, label in ((CTRL_NAME, "参数控制器"), (CARRIER_NAME, "粒子载体")):
-            ob2 = bpy.data.objects.get(nm)
+        for label, ob2 in (("参数控制器", co), ("粒子载体", carrier())):
             row = box.row(align=True)
-            row.label(text="%s：%s" % (label, nm if ob2 else "缺失"),
+            row.label(text="%s：%s" % (label, ob2.name if ob2 else "缺失"),
                       icon='OBJECT_DATA' if ob2 else 'ERROR')
             if ob2:
-                _select_button(row, nm)
+                _select_button(row, ob2.name)
 
         act = context.active_object
         if act:
@@ -4313,18 +4553,18 @@ def _layout_row(layout, c):
                  depress=two).two_col = True
 
 
-def _slow_box(layout):
+def _slow_box(layout, c):
     """整体放慢：只缩放每帧位移，不改参数、不改 fps、不改帧数"""
     box = layout.box()
     box.label(text="整体放慢", icon='TIME')
-    box.prop(ctrl(), '["%s"]' % SCALE_KEY, text="速度", slider=True)
+    box.prop(c, '["%s"]' % SCALE_KEY, text="速度", slider=True)
     row = box.row(align=True)
-    cur = time_scale()
+    cur = float(c.get(SCALE_KEY, 1.0)) if SCALE_KEY in c.keys() else 1.0
     for scale, txt in TIME_STEPS:
         op = row.operator("cpc.set_time_scale", text=txt,
                           depress=abs(cur - scale) < 1e-6)
         op.scale = scale
-    box.label(text="当前：%s" % _slow_label(), icon='CHECKMARK')
+    box.label(text="当前：%s" % _slow_label(c), icon='CHECKMARK')
     box.label(text="位移与发射量同步缩放，粒子不会堆积", icon='BLANK1')
     box.label(text="备注：速度可手输任意正数，<1 减速 / >1 加速（须 >0）", icon='INFO')
     box.label(text="轨迹形状不变，只是整体变慢；改完要清缓存", icon='BLANK1')
@@ -4354,7 +4594,17 @@ def _page_ctrl(layout, ob, c):
     _bake_alert(layout)
     _summary(layout, c)
 
-    _slow_box(layout)
+    ng = _ng_of_ctrl(c)
+    shared = _carriers_of_ng(ng)
+    if len(shared) > 1:
+        warn = layout.box()
+        warn.alert = True
+        warn.label(text="%d 个载体共用同一节点组，参数会互相影响" % len(shared),
+                   icon='ERROR')
+        warn.label(text="共用的载体：%s" % " / ".join(o.name for o in shared),
+                   icon='BLANK1')
+
+    _slow_box(layout, c)
     _layout_row(layout, c)
     if float(c.get("面板_双列", 1.0)) >= 0.5:
         _draw_params_two_col(layout, c, GROUPS)
@@ -4387,7 +4637,7 @@ def _page_ctrl(layout, ob, c):
     op = row.operator("cpc.toggle_all_systems", text="全部禁用")
     op.enable = False
 
-    root = _find_root()
+    root = _find_root(c)
     if root is not None:
         box.label(text="根：%s" % root.name,
                   icon='CHECKBOX_DEHLT' if root.name.startswith(DISABLED_TAG) else 'CHECKBOX_HLT')
@@ -4436,7 +4686,7 @@ def _page_region(layout, ob, c):
 
 def _page_direction(layout, ob, c):
     layout.label(text="发射方向：%s" % ob.name, icon='EMPTY_ARROWS')
-    objs = _direction_objects()
+    objs = _direction_objects(c)
     if len(objs) > 1:
         layout.label(text="多方向生效中：%d 股，粒子出生时就近认主" % len(objs),
                      icon='PARTICLES')
@@ -4464,14 +4714,15 @@ def _page_direction(layout, ob, c):
 
 
 def _page_force_range(layout, ob, c):
-    rkey = WIND_RANGE_KEY if ob.name == RANGE_WIND_NAME else RADIAL_RANGE_KEY
-    title = "风力" if ob.name == RANGE_WIND_NAME else "径向力"
+    is_wind = ob.name.startswith(RANGE_WIND_NAME)
+    rkey = WIND_RANGE_KEY if is_wind else RADIAL_RANGE_KEY
+    title = "风力" if is_wind else "径向力"
     layout.label(text="影响范围：%s" % ob.name, icon='SPHERECURVE')
     box = layout.box()
     box.label(text="这是「%s」的作用边界，只用于显示" % title)
     _draw_params(box.column(align=True), c, [(rkey, "半径")])
     box.label(text="半径 = 从中心到球面；SMOOTHSTEP 在这里归零", icon='INFO')
-    _d = _direction_objects()
+    _d = _direction_objects(c)
     _dn = _d[0].name if _d else (DIR_PREFIX + "1")
     box.label(text="球挂在 %s 下面，中心移到哪球跟到哪" % _dn, icon='BLANK1')
     box.label(text="空物体不进渲染，只在视口提示", icon='BLANK1')
@@ -4483,15 +4734,21 @@ def _page_force_range(layout, ob, c):
 def _page_carrier(layout, ob, c):
     layout.label(text="粒子载体：%s" % ob.name, icon='POINTCLOUD_DATA')
     _bake_alert(layout)
-    baked, stale = is_baked(), needs_bake()
+    baked, stale = is_baked(), needs_bake(c)
     busy = _busy["flag"]
+    shared = _carriers_of_ng(_ng_of_ctrl(c))
+    if len(shared) > 1:
+        warn = layout.box()
+        warn.alert = True
+        warn.label(text="此载体与另外 %d 个载体共用节点组，缓存也会共用"
+                   % (len(shared) - 1), icon='ERROR')
 
     box = layout.box()
     box.label(text="烘焙", icon='FILE_CACHE')
     row = box.row(align=True)
     row.prop(c, '["烘焙_起始帧"]', text="起")
     row.prop(c, '["烘焙_结束帧"]', text="止")
-    _s, e0 = bake_range()
+    _s, e0 = bake_range(c)
     if e0 < bpy.context.scene.frame_end:
         box.label(text="%d 帧之后不再续算，会冻结在末帧" % e0, icon='ERROR')
 
@@ -4514,7 +4771,7 @@ def _page_carrier(layout, ob, c):
         side.label(text="会占较多缓存", icon='DISK_DRIVE')
     row.operator("cpc.clear_cache", text="", icon='TRASH')
 
-    prog, cur, total, state = get_progress()
+    prog, cur, total, state = get_progress(c)
     pbox = layout.box()
     pbox.label(text="进度：%s" % state,
                icon='SORTTIME' if busy else 'TIME')
@@ -4548,6 +4805,42 @@ def _page_carrier(layout, ob, c):
     st.label(text="烘焙 = 一次算完 0→止帧，中途不省", icon='BLANK1')
 
 
+def _page_root(layout, ob, c):
+    """选中系统根时的整包概览。"""
+    layout.label(text="系统根：%s" % ob.name, icon='OUTLINER_OB_EMPTY')
+    if c is None:
+        layout.label(text="这套系统里找不到参数控制器", icon='ERROR')
+        return
+    box = layout.box()
+    box.label(text="当前系统：%s" % c.name, icon='OBJECT_DATA')
+    row = box.row(align=True)
+    row.label(text="参数控制器：%s" % c.name, icon='EMPTY_DATA')
+    _select_button(row, c.name)
+    car = carrier()
+    if car is not None:
+        row = box.row(align=True)
+        row.label(text="粒子载体：%s" % car.name, icon='POINTCLOUD_DATA')
+        _select_button(row, car.name)
+
+    members = _members_of_system(c)
+    box.label(text="系统对象 %d 个" % len(members), icon='OUTLINER_OB_EMPTY')
+    for o in members[:10]:
+        box.label(text="  " + o.name, icon='BLANK1')
+    if len(members) > 10:
+        box.label(text="  …还有 %d 个" % (len(members) - 10), icon='BLANK1')
+
+    row = box.row(align=True)
+    row.operator("cpc.assemble_system", text="整理为整体")
+    row.operator("cpc.duplicate_system", text="整体复制")
+    on = system_enabled(c)
+    op = row.operator("cpc.toggle_system",
+                      text="已启用（点此禁用）" if on else "已禁用（点此启用）",
+                      icon='CHECKBOX_HLT' if on else 'CHECKBOX_DEHLT',
+                      depress=on)
+    op.enable = not on
+    layout.label(text="选中任意部件都会切到这套系统；选控制器可改参数", icon='INFO')
+
+
 class CPC_PT_params(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -4558,32 +4851,40 @@ class CPC_PT_params(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         ob = context.active_object
+        c = ctrl()
+        layout.label(text="当前系统：%s" % (c.name if c else "未找到"),
+                     icon='OBJECT_DATA')
         if ob is None:
             layout.label(text="未选中对象", icon='RESTRICT_SELECT_OFF')
+            if c is not None:
+                layout.label(text="面板仍跟随上一次的系统；选中任意部件可切换",
+                             icon='INFO')
             return
         name = ob.name
-        c = ctrl()
         is_dir = (bool(ob.get(DIR_FLAG)) or name == DIRECTION
-                  or name.startswith(DIRECTION + "."))
-        known = (CTRL_NAME, EMITTER, REGION, CARRIER_NAME) + RANGE_NAMES
-        if (name in known or is_dir) and c is None:
-            layout.label(text="找不到 %s" % CTRL_NAME, icon='ERROR')
+                  or name.startswith(DIRECTION + ".")
+                  or name.startswith(DIR_PREFIX))
+        role = _role_of_name(name)
+        if (role is not None or is_dir) and c is None:
+            layout.label(text="找不到参数控制器 %s" % CTRL_NAME, icon='ERROR')
             return
-        if name == CTRL_NAME:
+        if ob.get(SYSTEM_ROOT_FLAG):
+            _page_root(layout, ob, c)
+        elif role == 'CTRL':
             _page_ctrl(layout, ob, c)
-        elif name == EMITTER:
+        elif role == 'EMITTER':
             _page_emitter(layout, ob, c)
-        elif name == REGION:
+        elif role == 'REGION':
             _page_region(layout, ob, c)
         elif is_dir:
             _page_direction(layout, ob, c)
-        elif name in RANGE_NAMES:
+        elif role in ('RANGE_WIND', 'RANGE_RADIAL'):
             _page_force_range(layout, ob, c)
-        elif name == CARRIER_NAME:
+        elif role == 'CARRIER':
             _page_carrier(layout, ob, c)
         else:
             layout.label(text="「%s」不是控制部件" % name, icon='QUESTION')
-            layout.label(text="请选中 CTRL_ 开头的控制物件")
+            layout.label(text="请选中系统里的任意部件（CTRL_ / CoreFX_ / 方向_ …）")
 
 
 _CLASSES = (

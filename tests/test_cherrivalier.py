@@ -705,6 +705,7 @@ def run():
     dup.empty_display_type = 'ARROWS'
     dup.location = (2.91, 0.83, -6.6)
     bpy.context.scene.collection.objects.link(dup)
+    dup.parent = main_dir_ob.parent   # 真实 Shift+D 会保留父级；根外方向已不再生效
     m.ensure_multi_direction()
     objs2 = m._direction_objects()
     if not check("复制后识别为 2 股", len(objs2) == 2, [o.name for o in objs2]):
@@ -920,6 +921,68 @@ def run():
         if not check("副本页显示「当前系统」",
                      any("当前系统" in t for t in sink), sink):
             fails.append("multi_label")
+
+    log("=== 8.9 方向归属：根内私有 / 外层大系统共享（v2.5.27）===")
+    tpl_root = m._find_root(tpl_ctrl)
+    copy_root = m._find_root(m.ctrl())
+    big = bpy.data.objects.new("TEMP_外层大系统", None)
+    bpy.context.scene.collection.objects.link(big)
+    copy_root.parent = big
+
+    shared = bpy.data.objects.new("方向_共享", None)
+    shared[m.DIR_FLAG] = True
+    bpy.context.scene.collection.objects.link(shared)
+    shared.parent = big
+    m.ensure_multi_direction()
+    if not check("外层方向只影响该外层下的系统",
+                 shared in m._direction_objects(m.ctrl())
+                 and shared not in m._direction_objects(tpl_ctrl),
+                 [o.name for o in m._direction_objects(tpl_ctrl)]):
+        fails.append("dir_scope_outer")
+
+    tpl_root.parent = big
+    m.ensure_multi_direction()
+    if not check("两套系统都在外层下 → 共同共享",
+                 shared in m._direction_objects(tpl_ctrl)
+                 and shared in m._direction_objects(m.ctrl()),
+                 [o.name for o in m._direction_objects(tpl_ctrl)]):
+        fails.append("dir_scope_shared")
+
+    priv = bpy.data.objects.new("方向_副本私有", None)
+    priv[m.DIR_FLAG] = True
+    bpy.context.scene.collection.objects.link(priv)
+    priv.parent = copy_root
+    m.ensure_multi_direction()
+    if not check("根内新方向只进自己系统",
+                 priv in m._direction_objects(m.ctrl())
+                 and priv not in m._direction_objects(tpl_ctrl),
+                 [o.name for o in m._direction_objects(tpl_ctrl)]):
+        fails.append("dir_scope_private")
+
+    copy_ng2 = m._ng_of_ctrl(m.ctrl())
+    tpl_mark = str(m._tpl_ng().get("多方向_对象", ""))
+    copy_mark = str(copy_ng2.get("多方向_对象", ""))
+    if not check("副本方向链实时重建",
+                 "方向_副本私有" in copy_mark and "方向_副本私有" not in tpl_mark,
+                 (copy_mark, tpl_mark)):
+        fails.append("dir_copy_rebuild")
+
+    stray = bpy.data.objects.new("方向_孤立", None)
+    stray[m.DIR_FLAG] = True
+    bpy.context.scene.collection.objects.link(stray)
+    m.ensure_multi_direction()
+    if not check("两层都不在 → 不生效",
+                 stray not in m._direction_objects(tpl_ctrl)
+                 and stray not in m._direction_objects(m.ctrl()), stray.name):
+        fails.append("dir_scope_orphan")
+
+    bpy.data.objects.remove(stray, do_unlink=True)
+    bpy.data.objects.remove(priv, do_unlink=True)
+    bpy.data.objects.remove(shared, do_unlink=True)
+    m.ensure_multi_direction()
+    copy_root.parent = None
+    tpl_root.parent = None
+    bpy.data.objects.remove(big, do_unlink=True)
 
     log("=== 9. 清理 ===")
     try:

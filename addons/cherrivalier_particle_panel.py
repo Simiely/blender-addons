@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 26),
+    "version": (2, 5, 27),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -479,6 +479,46 @@ def _resolve_ctrl():
 def _set_active_ctrl(ob):
     """外部动作（如整体复制）主动切换当前系统。"""
     _active_system["ctrl"] = _valid_ctrl(ob)
+
+
+def _system_ctrls():
+    """所有粒子系统的控制器（原件 + 副本），按名字排序，原件在前。"""
+    out = []
+    for ob in bpy.data.objects:
+        if ob.name.startswith(CTRL_NAME):
+            out.append(ob)
+    out.sort(key=lambda o: o.name)
+    return out
+
+
+def _is_ancestor_of(a, b):
+    """a 是否是 b 的（严格）祖先。"""
+    p = b.parent if b is not None else None
+    while p is not None:
+        if p is a:
+            return True
+        p = p.parent
+    return False
+
+
+def _direction_affects(ob, root):
+    """方向是否作用于 root 这套系统。
+
+    - 方向在某个系统根下：只作用于那套系统（私有）
+    - 方向没有系统根祖先，但挂在包含 root 的外层父级下：共享
+    - 两层都不在：不生效
+    """
+    if root is None:
+        return _root_of_object(ob) is None
+    sr = _root_of_object(ob)
+    if sr is not None:
+        return sr is root
+    p = ob.parent
+    while p is not None:
+        if p is root or _is_ancestor_of(p, root):
+            return True
+        p = p.parent
+    return False
 
 
 def _ng_of_ctrl(co):
@@ -1461,7 +1501,8 @@ def _direction_objects(ctrl_ob=None):
 
     锚点（方向锚点）不是方向，显式排除。排序保证主方向在最前
     （它同时是力场中心与范围球的父级）。
-    给定 ctrl_ob 时只取这套系统的方向（另加不属于任何系统的松散方向）。
+    给定 ctrl_ob 时按归属过滤：自己根下的私有方向 + 包含自己的外层大系统
+    下的共享方向；两层都不在的方向不生效。
     """
     found = []
     for ob in bpy.data.objects:
@@ -1472,15 +1513,31 @@ def _direction_objects(ctrl_ob=None):
                 or ob.name.startswith(DIR_PREFIX)):
             found.append(ob)
     if ctrl_ob is not None:
-        try:
-            members = set(_members_of_system(ctrl_ob))
-        except Exception:
-            members = set()
-        found = [ob for ob in found
-                 if ob in members or _root_of_object(ob) is None]
+        root = _root_of_object(ctrl_ob) or ctrl_ob.parent
+        found = [ob for ob in found if _direction_affects(ob, root)]
     # 主方向优先（靠标记，不靠名字）；其余按名字排
     found.sort(key=lambda o: (0 if o.get(DIR_PRIMARY) else 1, o.name))
     return found[:MAX_DIRECTION]
+
+
+def _own_directions(ctrl_ob):
+    """这套系统私有的方向（在它自己的根下）；外层共享方向不算系统成员。
+
+    整体复制 / 整理 / 启停只应处理私有方向，共享方向保持原引用，
+    这样复制出来的系统仍然共用外层大系统里的那股方向。
+    """
+    if ctrl_ob is None:
+        return []
+    root = _root_of_object(ctrl_ob) or ctrl_ob.parent
+    out = []
+    for ob in _direction_objects(ctrl_ob):
+        sr = _root_of_object(ob)
+        if root is None:
+            if sr is None:
+                out.append(ob)
+        elif sr is root:
+            out.append(ob)
+    return out
 
 
 def ensure_object_spaces():
@@ -1602,7 +1659,7 @@ def _system_members(include_root=True, ctrl_ob=_AUTO):
                 ob = bpy.data.objects.get(n)
                 if ob is not None and ob not in out:
                     out.append(ob)
-        for o in _direction_objects(co):
+        for o in _own_directions(co):
             if o not in out:
                 out.append(o)
     else:
@@ -2059,34 +2116,50 @@ def ensure_direction_anchor():
 
 
 def ensure_multi_direction():
-    """多发射方向：每个 `CTRL_发射方向*` 副本都是一股方向，粒子出生时**就近认主**。
+    """多发射方向：每套系统按自己的方向集合，重建各自 NG 的多方向链。
 
-    - 方向 = normalize(空位置 − 锚点 `合并 XYZ`)，沿用现有约定 ⇒ 主空行为不变
-    - 分配 = 粒子出生点离哪个空近，就用哪个的方向（并列时取靠前的）
-    - 只作用于**出生那一帧**（`初速度矢量（恒定）`），与发射方向语义一致
+    方向归属（v2.5.27）：
+      · 在某个系统根下 → 只作用于该系统（私有）
+      · 在系统根之外、但挂在包含该系统的外层父级下 → 该系统共享
+      · 两层都不在 → 不生效
 
-    为什么放在迁移层：方向空数量由用户动态加减，生成区只能是固定节点树。
-    这里按当前找到的对象**整条重建**，靠 `多方向_对象` 标记走快速路径，幂等。
-    迁移只作用于原始系统 —— 副本的链路在「整体复制」时已按映射重指。
+    原件与副本都参与；只在该系统的方向集合变化时重建（0.5 秒轮询快速路径）。
+    每套系统的方向链互相独立，副本不会因为原件迁移而被重置。
     """
-    ng = _tpl_ng()
-    if not ng:
-        return False
-    anchor = ng.nodes.get("合并 XYZ")
-    pos = ng.nodes.get("粒子位置")
-    base_dir = ng.nodes.get("矢量运算.001")
-    scale_node = ng.nodes.get("矢量运算.002")
-    if not all((anchor, pos, base_dir, scale_node)):
-        return False
+    changed = False
+    seen = set()
+    for co in _system_ctrls():
+        ng = _ng_of_ctrl(co)
+        if ng is None or ng.name in seen:
+            continue
+        seen.add(ng.name)
+        anchor = ng.nodes.get("合并 XYZ")
+        pos = ng.nodes.get("粒子位置")
+        base_dir = ng.nodes.get("矢量运算.001")
+        scale_node = ng.nodes.get("矢量运算.002")
+        if not all((anchor, pos, base_dir, scale_node)):
+            continue
+        objs = _direction_objects(co)
+        want = "|".join(o.name for o in objs)
+        nodes_ok = (len(objs) <= 1) or all(
+            ng.nodes.get("%s选择.%03d" % (MD_PREFIX, i)) for i in range(1, len(objs)))
+        if str(ng.get("多方向_对象", "")) == want and nodes_ok:
+            continue
+        if _rebuild_multi_direction(ng, objs, want, anchor, pos, base_dir, scale_node):
+            changed = True
+    return changed
 
-    objs = _direction_objects(_tpl_ctrl())
-    want = "|".join(o.name for o in objs)
 
-    # ① 快速路径：接的还是这批对象就别动（定时器每 0.5 秒会调）
-    nodes_ok = (len(objs) <= 1) or all(
-        ng.nodes.get("%s选择.%03d" % (MD_PREFIX, i)) for i in range(1, len(objs)))
-    if ng.get("多方向_对象", "") == want and nodes_ok:
-        return True
+def _rebuild_multi_direction(ng, objs, want, anchor, pos, base_dir, scale_node):
+    """把一套系统的多方向链按 objs 整条重建（调用方负责判断是否需要）。"""
+    # 当前第一股就是这套系统的主方向：同步给 物体信息.001（力场中心也用它）
+    if objs:
+        oi_main = ng.nodes.get("物体信息.001")
+        if oi_main is not None:
+            try:
+                oi_main.inputs["Object"].default_value = objs[0]
+            except Exception as ex:
+                log("主方向绑定失败:", ex)
 
     # ② 清掉上一次建的链路，按当前对象重来
     for n in [n for n in ng.nodes if n.name.startswith(MD_PREFIX)]:
@@ -2097,6 +2170,7 @@ def ensure_multi_direction():
         _relink(ng, base_dir, 0, scale_node, 0)
         try:
             ng["多方向_对象"] = want
+            ng.update_tag()
         except Exception:
             pass
         return True
@@ -2177,7 +2251,8 @@ def ensure_multi_direction():
         ng.update_tag()
     except Exception:
         pass
-    log("多发射方向已就绪：%s（就近认主）" % " + ".join(o.name for o in objs))
+    log("多发射方向已就绪：%s（%s，就近认主）"
+        % (" + ".join(o.name for o in objs), ng.name))
     return True
 
 

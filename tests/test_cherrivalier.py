@@ -804,7 +804,7 @@ def run():
                  any("会占较多缓存" in t or "较多磁盘缓存" in t for t in sink), sink):
         fails.append("pre_hint")
 
-    log("=== 8.8 多系统解析（v2.5.25）===")
+    log("=== 8.8 多系统解析（v2.5.26）===")
     tpl_ctrl = bpy.data.objects[m.CTRL_NAME]
     tpl_ng = m.node_group()
     tpl_density = tpl_ng.nodes["简易粒子系统"].inputs[3].default_value
@@ -821,6 +821,40 @@ def run():
                      copy_ng is not None and copy_ng is not tpl_ng,
                      copy_ng.name if copy_ng else None):
             fails.append("multi_ng")
+
+        # 系统根被挂到外部空物体（180° 旋转中心）时，归属必须停在最近的「系统根」
+        copy_root = m._find_root(copy_ctrl)
+        pivot = bpy.data.objects.new("TEMP_旋转中心", None)
+        bpy.context.scene.collection.objects.link(pivot)
+        copy_root.parent = pivot
+        got_root = m._root_of_object(copy_ctrl)
+        if not check("外部父级下仍识别最近的系统根",
+                     got_root is copy_root, got_root.name if got_root else None):
+            fails.append("multi_nested_root")
+
+        # 迁移重建原件多方向链时，不得把副本的 方向_*.001 卷进来
+        # （单股时链会直连、没有 OI 节点，所以临时补第二股）
+        tpl_root = m._find_root(tpl_ctrl)
+        extra = bpy.data.objects.new("方向_9", None)
+        bpy.context.scene.collection.objects.link(extra)
+        extra[m.DIR_FLAG] = True
+        extra.parent = tpl_root
+        m.ensure_multi_direction()
+        refs = []
+        for n in tpl_ng.nodes:
+            if (n.bl_idname == 'GeometryNodeObjectInfo'
+                    and n.name.startswith(m.MD_PREFIX)):
+                ob2 = n.inputs[0].default_value if n.inputs else None
+                refs.append(ob2.name if ob2 else None)
+        if not check("原件方向链只含原件方向",
+                     refs and all(nm and not nm.endswith(".001") for nm in refs),
+                     refs):
+            fails.append("multi_dir_scope")
+        bpy.data.objects.remove(extra, do_unlink=True)
+        m.ensure_multi_direction()
+
+        copy_root.parent = None
+        bpy.data.objects.remove(pivot, do_unlink=True)
 
         copy_ctrl["形状_密度"] = 123.0
         copy_ctrl.update_tag(refresh={'DATA'})

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 25),
+    "version": (2, 5, 26),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -383,16 +383,18 @@ def _tpl_ng():
 
 
 def _root_of_object(ob):
-    """对象所属系统的根（带「系统根」标记）；不属于系统返回 None。"""
+    """对象所属系统的根（带「系统根」标记）；不属于系统返回 None。
+
+    注意：系统根自己可能还被挂在外部空物体下（比如用户用一个空物体做
+    180° 旋转中心）。归属要在**最近的**「系统根」处停下，不能一路走到顶。
+    """
     if ob is None:
         return None
-    if ob.get(SYSTEM_ROOT_FLAG):
-        return ob
-    top = ob
-    while top.parent is not None:
-        top = top.parent
-    if top is not ob and top.get(SYSTEM_ROOT_FLAG):
-        return top
+    o = ob
+    while o is not None:
+        if o.get(SYSTEM_ROOT_FLAG):
+            return o
+        o = o.parent
     return None
 
 

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 27),
+    "version": (2, 5, 28),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -53,6 +53,8 @@ DIR_PRIMARY = "发射方向_主"         # 主方向标记：决定谁是力场�
 ANCHOR_NAME = "方向锚点"           # 方向原点（可移动 Empty；整体移动时方向不变）
 SYSTEM_ROOT = "粒子系统_根"          # 整包根：所有对象挂在它下面，方便整体选择/移动/复制
 SYSTEM_ROOT_FLAG = "系统根"          # 根的标记：禁用时根名会加「[关] 」前缀，不能靠名字找
+SYSTEM_NAME_PREFIX = "粒子系统_"      # 根名去掉它 → 子项名后缀（粒子系统_集中 → *_集中）
+ROOT_NAME_KEY = "系统根_名称"         # 上次同步时的根名：没变就不动子项，避免覆盖手动改名
 DISABLED_TAG = "[关] "               # 禁用前缀：Outliner 与视口都能一眼看到
 COLOR_OFF = (0.85, 0.22, 0.18, 1.0)  # 禁用时对象颜色（Outliner 颜色列 / 视口线框）
 COLOR_ON = (1.0, 1.0, 1.0, 1.0)
@@ -368,11 +370,19 @@ _active_system = {"ctrl": None}
 
 
 def _tpl_ctrl():
-    """原始系统的控制器（固定名）。初始化 / 迁移只认它。"""
+    """原始系统的控制器（固定名）。初始化 / 迁移只认它。
+
+    控制器跟着根名改了名（CTRL_粒子参数_集中）时，用模板节点组的驱动反查；
+    否则迁移会在改名后突然失效。
+    """
     try:
-        return bpy.data.objects.get(CTRL_NAME)
+        ob = bpy.data.objects.get(CTRL_NAME)
+        if ob is not None:
+            return ob
     except Exception:
-        return None
+        pass
+    ng = _tpl_ng()
+    return _ctrl_from_ng(ng) if ng is not None else None
 
 
 def _tpl_ng():
@@ -1072,7 +1082,7 @@ def ensure_migrations():
                ensure_boundary_boost, ensure_boundary_noise,
                ensure_force_field,
                ensure_object_spaces,
-               ensure_direction_naming, ensure_direction_anchor,
+               ensure_direction_naming, ensure_system_names, ensure_direction_anchor,
                ensure_multi_direction, ensure_system_root):
         try:
             fn()
@@ -1320,14 +1330,21 @@ def _ensure_range_balls(ctrl_ob=None):
     out = []
     for name, kind in ((RANGE_WIND_NAME, 'RANGE_WIND'),
                        (RANGE_RADIAL_NAME, 'RANGE_RADIAL')):
-        ob = bpy.data.objects.get(name)
+        # 子项会跟着根名改成 CTRL_风力范围_集中，先在本系统里按前缀找；
+        # 没有系统根的老工程才退回全局固定名
+        ob = _find_system_object(co, name)
+        if ob is None and (_root_of_object(co) or getattr(co, "parent", None)) is None:
+            ob = bpy.data.objects.get(name)
         if ob is None:
-            ok, msg = add_control(kind, name=name)
+            tmp = "__cpc_new_%s" % kind
+            ok, msg = add_control(kind, name=tmp)
             if not ok:
                 log("范围球创建失败:", msg)
                 out.append(None)
                 continue
-            ob = bpy.data.objects.get(name)
+            ob = bpy.data.objects.get(tmp)
+            if ob is not None:
+                ob.name = name     # 撞名时 Blender 自动加 .001，仍拿到正确对象
         if ob is None:
             out.append(None)
             continue
@@ -1711,6 +1728,117 @@ def _members_of_system(ctrl_ob=None):
     return out
 
 
+def _strip_disabled(nm):
+    return nm[len(DISABLED_TAG):] if nm.startswith(DISABLED_TAG) else nm
+
+
+def _is_default_root_name(nm):
+    """默认根名（含自动副本名）不触发子项改名，避免一升级就改乱老工程。"""
+    nm = _strip_disabled(nm)
+    return (nm == SYSTEM_ROOT or nm.startswith(SYSTEM_ROOT + ".")
+            or nm.startswith(SYSTEM_ROOT + "_副本"))
+
+
+def _root_display(root):
+    """根名 → 子项后缀；默认根名返回空串。"""
+    nm = _strip_disabled(root.name)
+    if _is_default_root_name(nm):
+        return ""
+    if nm.startswith(SYSTEM_NAME_PREFIX):
+        nm = nm[len(SYSTEM_NAME_PREFIX):]
+    return nm.strip()
+
+
+def _rename_base(ob):
+    """已知角色 → 固定前缀；用户自定义命名返回空串，保持原样。"""
+    for base in (RANGE_WIND_NAME, RANGE_RADIAL_NAME, CTRL_NAME, EMITTER,
+                 REGION, CARRIER_NAME, BALL_OBJ, ANCHOR_NAME):
+        if ob.name.startswith(base):
+            return base
+    if ob.get(DIR_FLAG):
+        # 只改「方向_N」这种插件命名；用户自己起的名字不碰
+        rest = ob.name[len(DIR_PREFIX):] if ob.name.startswith(DIR_PREFIX) else ""
+        num = ""
+        for ch in rest:
+            if not ch.isdigit():
+                break
+            num += ch
+        if num:
+            return DIR_PREFIX + num
+    return ""
+
+
+def _sync_system_names(root, force=False):
+    """根改名后，让这套系统的已知角色子项跟着改：<角色>_<根显示名>。
+
+    只在根名变化时执行（ROOT_NAME_KEY 记录上次同步值），所以手动改过的
+    子项名不会被每 0.5 秒的定时器覆盖；根名改回默认时子项也回到默认名。
+    """
+    if root is None or not root.get(SYSTEM_ROOT_FLAG):
+        return False
+    cur = _strip_disabled(root.name)
+    last = str(root.get(ROOT_NAME_KEY, ""))
+    if not force and cur == last:
+        return False
+    display = _root_display(root)
+    if not force and display == "" and last == "":
+        root[ROOT_NAME_KEY] = cur      # 老工程首次加载：默认名不动
+        return False
+    co = _ctrl_of_object(root)
+    if co is None:
+        root[ROOT_NAME_KEY] = cur
+        return False
+    changes = []
+    for ob in _members_of_system(co):
+        if ob is root:
+            continue
+        base = _rename_base(ob)
+        if not base:
+            continue
+        target = base + ("_" + display if display else "")
+        if ob.name != target:
+            changes.append((ob, target))
+    if changes:
+        # 两段改名：先挪到临时名，避免 A→B、B→A 互相撞名被自动加 .001
+        for i, (ob, _t) in enumerate(changes):
+            ob.name = "__cpc_rename_%03d" % i
+        for ob, target in changes:
+            ob.name = target
+        log("「%s」子项已跟随根名：%d 个" % (root.name, len(changes)))
+    root[ROOT_NAME_KEY] = cur
+    return bool(changes)
+
+
+def ensure_system_names():
+    """根改名 → 子项自动跟随。定时器 / load_post 都会走，根名没变零开销。"""
+    changed = False
+    for ob in list(bpy.data.objects):
+        if not ob.get(SYSTEM_ROOT_FLAG):
+            continue
+        try:
+            if _sync_system_names(ob):
+                changed = True
+        except Exception as ex:
+            log("子项跟随根名失败:", ob.name, ex)
+    return changed
+
+
+def _find_system_object(co, prefix):
+    """在系统根下按前缀找对象（子项可能已被根名同步改名）。"""
+    if co is None:
+        return None
+    root = _root_of_object(co) or co.parent
+    if root is None:
+        return None
+    stack = list(root.children)
+    while stack:
+        o = stack.pop()
+        if o.name.startswith(prefix):
+            return o
+        stack.extend(o.children)
+    return None
+
+
 def _is_keep_visible(o):
     """禁用时仍留在视口的对象：根、控制器、方向空、锚点。
 
@@ -1795,6 +1923,8 @@ def ensure_system_root(ctrl_ob=None):
     if c is None:
         return False
     co = ctrl_ob if ctrl_ob is not None else _tpl_ctrl()
+    if co is None:
+        return False      # 文件里没有粒子系统：别为了"整理"凭空造一个根
     root = _find_root(co) if co is not None else bpy.data.objects.get(SYSTEM_ROOT)
     if root is None:
         root = bpy.data.objects.new(SYSTEM_ROOT, None)
@@ -1952,6 +2082,8 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
                 m.node_group = new_ng
                 try:
                     m.bake_directory = "//bakes/%s" % new_ng.name
+                    # 只改路径不建目录的话，下次保存会报「…/meta 不是目录」
+                    fix_meta_dirs(m)
                 except Exception:
                     pass
 
@@ -2025,12 +2157,25 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
                 pass
 
     # 整体平移（只动根，子级跟着走）
-    new_root = mapping.get(_find_root(co))
+    src_root = _find_root(co)
+    new_root = mapping.get(src_root)
     if new_root is not None:
         new_root.location = (new_root.location[0] + offset[0],
                              new_root.location[1] + offset[1],
                              new_root.location[2] + offset[2])
-        new_root.name = SYSTEM_ROOT + "_副本"
+        # 源根是自定义名时，副本根沿用它的名字：粒子系统_集中 → 粒子系统_集中_副本
+        src_nm = _strip_disabled(src_root.name) if src_root is not None else ""
+        # 别把源根的「上次同步值」继承过来，否则副本会被当成"根改过名"而重置子项
+        try:
+            del new_root[ROOT_NAME_KEY]
+        except Exception:
+            pass
+        if src_root is not None and not _is_default_root_name(src_nm):
+            new_root.name = "%s%s_副本" % (SYSTEM_NAME_PREFIX, _root_display(src_root))
+            _sync_system_names(new_root, force=True)
+        else:
+            new_root.name = SYSTEM_ROOT + "_副本"
+            new_root[ROOT_NAME_KEY] = new_root.name
     else:
         for dup in new_objs:
             dup.location = (dup.location[0] + offset[0],
@@ -2074,13 +2219,18 @@ def ensure_direction_anchor():
         return True  # 已迁移
 
     xyz = [float(anchor.inputs[i].default_value) for i in range(3)]
-    ob = bpy.data.objects.get(ANCHOR_NAME)
+    ob = _find_system_object(c, ANCHOR_NAME)
+    if ob is None and (_root_of_object(c) or getattr(c, "parent", None)) is None:
+        ob = bpy.data.objects.get(ANCHOR_NAME)
     if ob is None:
-        ok, msg = add_control('ANCHOR', name=ANCHOR_NAME)
+        tmp = "__cpc_new_anchor"
+        ok, msg = add_control('ANCHOR', name=tmp)
         if not ok:
             log("方向锚点创建失败:", msg)
             return False
-        ob = bpy.data.objects.get(ANCHOR_NAME)
+        ob = bpy.data.objects.get(tmp)
+        if ob is not None:
+            ob.name = ANCHOR_NAME    # 撞名时 Blender 自动加 .001
         if ob is None:
             return False
         ob.location = xyz
@@ -2306,6 +2456,27 @@ def damp_pending():
         return abs(float(sock.default_value) - damp_k()) > 1e-9
     except Exception:
         return False
+
+
+@bpy.app.handlers.persistent
+def _on_save_pre(*args):
+    """保存前补齐磁盘缓存目录。
+
+    新建 / 复制系统时只写了 `bake_directory`，目录要等首次烘焙才被创建。
+    但 Blender 保存时就会去读 `<bake_directory>/<bake_id>/meta`，目录不存在
+    会报「…/meta 不是目录」，看起来像保存失败。这里在写盘前把所有
+    DISK 缓存的目录补齐，对已存在的目录无副作用。
+    """
+    for ob in bpy.data.objects:
+        for m in getattr(ob, "modifiers", []):
+            if getattr(m, "type", "") != 'NODES':
+                continue
+            if not getattr(m, "bake_directory", ""):
+                continue
+            try:
+                fix_meta_dirs(m)
+            except Exception:
+                pass
 
 
 @bpy.app.handlers.persistent
@@ -3899,6 +4070,7 @@ def build_system():
     try:
         mod.bake_directory = "//bakes/particles"
         mod.bake_target = 'DISK'
+        fix_meta_dirs(mod)
     except Exception as ex:
         log("烘焙目录设置失败:", ex)
 
@@ -4718,6 +4890,9 @@ def _page_ctrl(layout, ob, c):
     if root is not None:
         box.label(text="根：%s" % root.name,
                   icon='CHECKBOX_DEHLT' if root.name.startswith(DISABLED_TAG) else 'CHECKBOX_HLT')
+        row = box.row(align=True)
+        row.operator("cpc.sync_system_names", text="子项跟随根名", icon='SORTALPHA')
+        row.label(text="改根名后自动同步", icon='BLANK1')
     box.label(text="禁用后不计算、根名加「[关] 」、对象标红", icon='INFO')
     box.label(text="注意：禁用期间移动时间轴，重新启用会从头重算（建议先烘焙）", icon='BLANK1')
     box.label(text="整理后选「%s」= 选中整套，可整体移动" % SYSTEM_ROOT, icon='BLANK1')
@@ -4964,6 +5139,28 @@ class CPC_PT_params(bpy.types.Panel):
             layout.label(text="请选中系统里的任意部件（CTRL_ / CoreFX_ / 方向_ …）")
 
 
+class CPC_OT_sync_system_names(bpy.types.Operator):
+    """按当前根名重命名子项（CTRL_粒子参数_集中、CoreFX_粒子_集中 …）"""
+    bl_idname = "cpc.sync_system_names"
+    bl_label = "子项跟随根名"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        co = ctrl()
+        root = _find_root(co) if co is not None else None
+        if root is None:
+            self.report({'ERROR'}, "找不到这套系统的根")
+            return {'CANCELLED'}
+        if not _root_display(root):
+            self.report({'INFO'}, "根名是默认名，先给根改个名再同步")
+            return {'CANCELLED'}
+        if _sync_system_names(root, force=True):
+            self.report({'INFO'}, "子项名已跟随根「%s」" % root.name)
+        else:
+            self.report({'INFO'}, "子项名已是最新")
+        return {'FINISHED'}
+
+
 _CLASSES = (
     CPC_OT_assemble,
     CPC_OT_duplicate_system,
@@ -4975,6 +5172,7 @@ _CLASSES = (
            CPC_OT_add,
            CPC_OT_bind, CPC_OT_select,
            CPC_OT_bake, CPC_OT_clear,
+           CPC_OT_sync_system_names,
            CPC_PT_main, CPC_PT_add, CPC_PT_params)
 
 
@@ -4998,6 +5196,8 @@ def register():
         bpy.app.driver_namespace[TIMER_NS] = TIMER_VER
         if _on_load not in bpy.app.handlers.load_post:
             bpy.app.handlers.load_post.append(_on_load)
+        if _on_save_pre not in bpy.app.handlers.save_pre:
+            bpy.app.handlers.save_pre.append(_on_save_pre)
         if not bpy.app.background and not bpy.app.timers.is_registered(_damp_auto):
             bpy.app.timers.register(_damp_auto, first_interval=0.5, persistent=True)
     except Exception as ex:
@@ -5013,6 +5213,8 @@ def unregister():
     try:
         if _on_load in bpy.app.handlers.load_post:
             bpy.app.handlers.load_post.remove(_on_load)
+        if _on_save_pre in bpy.app.handlers.save_pre:
+            bpy.app.handlers.save_pre.remove(_on_save_pre)
     except Exception:
         pass
     for cls in reversed(_CLASSES):

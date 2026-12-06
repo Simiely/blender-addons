@@ -20,6 +20,7 @@
 """
 
 import os
+import shutil
 import sys
 
 import bpy
@@ -983,6 +984,83 @@ def run():
     copy_root.parent = None
     tpl_root.parent = None
     bpy.data.objects.remove(big, do_unlink=True)
+
+    log("=== 8.10 根改名 → 子项自动跟随（v2.5.28）===")
+    m._set_active_ctrl(tpl_ctrl)
+    tpl_root = m._find_root(tpl_ctrl)
+    tpl_root.name = "粒子系统_集中"
+    m.ensure_system_names()
+    names = {o.name for o in bpy.data.objects}
+    expect = ["CTRL_粒子参数_集中", "CoreFX_粒子_集中", "CTRL_发射圆盘_集中",
+              "CTRL_显示区域_集中", "GEO_粒子小球_集中", "方向锚点_集中",
+              "CTRL_风力范围_集中", "CTRL_径向范围_集中", "方向_1_集中"]
+    missing = [n for n in expect if n not in names]
+    if not check("已知角色子项全部跟随根名", not missing, missing):
+        fails.append("rename_children")
+
+    tpl_ctrl2 = bpy.data.objects.get("CTRL_粒子参数_集中")
+    if not check("控制器改名后模板解析仍有效",
+                 m._tpl_ctrl() is tpl_ctrl2 and tpl_ctrl2 is not None,
+                 m._tpl_ctrl().name if m._tpl_ctrl() else None):
+        fails.append("rename_tpl_ctrl")
+
+    n_obj = len(bpy.data.objects)
+    m.ensure_force_field()
+    m.ensure_direction_anchor()
+    if not check("改名后迁移不重建范围球/锚点", len(bpy.data.objects) == n_obj,
+                 (n_obj, len(bpy.data.objects))):
+        fails.append("rename_migrate")
+
+    tpl_root.name = "粒子系统_爆炸"
+    m.ensure_system_names()
+    names = {o.name for o in bpy.data.objects}
+    if not check("再次改名替换后缀而不是叠加",
+                 "CTRL_粒子参数_爆炸" in names and "CTRL_粒子参数_集中" not in names,
+                 sorted(n for n in names if n.startswith(m.CTRL_NAME))):
+        fails.append("rename_twice")
+
+    tpl_root.name = "粒子系统_根"
+    m.ensure_system_names()
+    names = {o.name for o in bpy.data.objects}
+    if not check("根改回默认名 → 子项回到默认名",
+                 "CTRL_粒子参数" in names and "CTRL_粒子参数_爆炸" not in names,
+                 sorted(n for n in names if n.startswith(m.CTRL_NAME))):
+        fails.append("rename_reset")
+
+    tpl_root.name = "粒子系统_测试"
+    m.ensure_system_names()
+    for o in bpy.context.selected_objects:
+        o.select_set(False)
+    tpl_ctrl.select_set(True)
+    bpy.context.view_layer.objects.active = tpl_ctrl
+    if check("自定义根名整体复制", "FINISHED" in bpy.ops.cpc.duplicate_system()):
+        new_root = m._find_root(m.ctrl())
+        if not check("副本根沿用「<根名>_副本」",
+                     new_root is not None and new_root.name == "粒子系统_测试_副本",
+                     new_root.name if new_root else None):
+            fails.append("rename_dup_root")
+        if not check("副本子项也跟随根名",
+                     bpy.data.objects.get("CTRL_粒子参数_测试_副本") is not None,
+                     [o.name for o in bpy.data.objects
+                      if o.name.startswith(m.CTRL_NAME)]):
+            fails.append("rename_dup_child")
+    m._set_active_ctrl(tpl_ctrl)
+
+    log("=== 8.11 保存前补齐缓存目录（v2.5.28）===")
+    if not check("save_pre 处理器已注册", m._on_save_pre in bpy.app.handlers.save_pre):
+        fails.append("save_pre_reg")
+    mod = m.modifier()
+    old_dir = mod.bake_directory
+    tmp_dir = os.path.join(os.path.dirname(REPORT), "_tmp_bake_dirs")
+    mod.bake_directory = tmp_dir
+    m.fix_meta_dirs(mod)
+    subs = ["meta", "blobs"] + [os.path.join(str(b.bake_id), s)
+                                for b in mod.bakes for s in ("meta", "blobs")]
+    missing = [s for s in subs if not os.path.isdir(os.path.join(tmp_dir, s))]
+    if not check("缺失的 meta/blobs 目录会补齐", not missing, missing):
+        fails.append("bake_dirs")
+    mod.bake_directory = old_dir
+    shutil.rmtree(tmp_dir, ignore_errors=True)
 
     log("=== 9. 清理 ===")
     try:

@@ -1078,6 +1078,59 @@ def run():
     if not check("清缓存后签名清空", c.get(m.SIG_KEY) == "", c.get(m.SIG_KEY)):
         fails.append("sig_reset")
 
+    log("=== 8.13 多选下只写当前系统（v2.5.30）===")
+    ctrls = m._system_ctrls()
+    if not check("至少两套系统可测隔离", len(ctrls) >= 2, len(ctrls)):
+        fails.append("isolate_setup")
+    else:
+        a, b = ctrls[0], ctrls[1]
+        for o in list(bpy.context.selected_objects):
+            o.select_set(False)
+        bpy.context.view_layer.objects.active = a
+        a.select_set(True)
+        b.select_set(True)
+        if not check("活动对象是 A", m.ctrl() is a,
+                     (m.ctrl().name if m.ctrl() else None, a.name, b.name)):
+            fails.append("isolate_active")
+        m._sync_ui_props(force=True)
+        wm = bpy.context.window_manager
+        ui = getattr(wm, "cpc_ui", None)
+        if ui is None:
+            fails.append("isolate_proxy")
+        else:
+            old_a = float(a.get(m.SCALE_KEY, 1.0))
+            old_b = float(b.get(m.SCALE_KEY, 1.0))
+            setattr(ui, m.UI_PROP[m.SCALE_KEY], 0.75)
+            bpy.context.view_layer.update()
+            got_a = float(a.get(m.SCALE_KEY, 1.0))
+            got_b = float(b.get(m.SCALE_KEY, 1.0))
+            if not check("多选下缩放只改当前系统",
+                         abs(got_a - 0.75) < 1e-4 and abs(got_b - old_b) < 1e-4,
+                         (got_a, got_b, old_b)):
+                fails.append("isolate_scale")
+            a[m.SCALE_KEY] = old_a
+            b[m.SCALE_KEY] = old_b
+            m._sync_ui_props(force=True)
+
+        em_a = m._find_system_object(a, m.EMITTER)
+        em_b = m._find_system_object(b, m.EMITTER)
+        eproxy = getattr(wm, "cpc_emitter_ui", None)
+        if em_a is None or em_b is None or eproxy is None:
+            fails.append("isolate_transform_setup")
+        else:
+            old_loc = em_a.location.copy()
+            other_loc = em_b.location.copy()
+            eproxy.location = (9.0, 9.0, 9.0)
+            bpy.context.view_layer.update()
+            if not check("多选下发射体位置只改当前系统",
+                         tuple(round(v, 4) for v in em_a.location) == (9.0, 9.0, 9.0)
+                         and all(abs(em_b.location[i] - other_loc[i]) < 1e-4
+                                 for i in range(3)),
+                         (tuple(em_a.location), tuple(em_b.location))):
+                fails.append("isolate_transform")
+            em_a.location = old_loc
+            m._sync_ui_props(force=True)
+
     log("=== 9. 清理 ===")
     try:
         m.clear_cache()

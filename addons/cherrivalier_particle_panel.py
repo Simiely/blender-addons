@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 29),
+    "version": (2, 5, 30),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -33,7 +33,8 @@ bl_info = {
 import bpy
 import os
 import time
-from bpy.props import StringProperty, FloatProperty, BoolProperty
+from bpy.props import (StringProperty, FloatProperty, BoolProperty,
+                       FloatVectorProperty, PointerProperty)
 
 # ------------------------------------------------------------------
 CTRL_NAME = "CTRL_粒子参数"
@@ -319,6 +320,155 @@ DEFAULT_EXTRA = {
     "面板_双列": 1.0, "运动_空气阻力": 0.0,
     SCALE_KEY: 1.0,
 }
+
+# ---------------- 面板参数代理（v2.5.30）----------------
+# 直接 layout.prop(c, '["key"]') 会触发 Blender 的“多选对象批量编辑”：
+# 选中多个 CTRL_粒子参数 时改一个滑块，所有选中控制器都会被写。
+# 面板改读 WindowManager 上的 PropertyGroup，update 回调只写 ctrl() 当前系统。
+UI_KEYS = list(SIG_KEYS) + [SCALE_KEY, "烘焙_起始帧", "烘焙_结束帧"]
+UI_PROP = {"%s" % key: "p_%02d" % i for i, key in enumerate(UI_KEYS)}
+UI_KEY_BY_PROP = {v: k for k, v in UI_PROP.items()}
+_ui_sync = {"flag": False, "ctrl": ""}
+
+
+def _ui_meta(key):
+    """参数滑块的 UI 元数据：复用已有表，缺省给一个宽范围。"""
+    if key == DAMP_KEY:
+        meta = {"min": 0.0, "max": 100.0, "soft_min": 0.0, "soft_max": 100.0,
+                "step": 1.0, "precision": 1, "description": "空气阻力：0=匀速"}
+    elif key == SCALE_KEY:
+        meta = dict(SCALE_UI)
+    elif key in BOUNDARY_UI:
+        meta = dict(BOUNDARY_UI[key])
+    elif key in FORCE_UI:
+        meta = dict(FORCE_UI[key])
+    else:
+        meta = {"min": -1e6, "max": 1e6, "soft_min": -100.0, "soft_max": 100.0,
+                "step": 1.0, "precision": 3, "description": key}
+    meta.pop("default", None)
+    return meta
+
+
+def _ui_update_factory(key):
+    def _update(self, context):
+        if _ui_sync["flag"]:
+            return
+        c = ctrl()
+        if c is None or key not in c.keys():
+            return
+        try:
+            c[key] = float(getattr(self, UI_PROP[key]))
+        except (TypeError, ValueError):
+            return
+        c.update_tag(refresh={'DATA'})
+        invalidate_bake_state()
+    return _update
+
+
+class CPC_UIProps(bpy.types.PropertyGroup):
+    """显式声明：type() 动态造出的 PropertyGroup 不会被 Blender 正确注册成 RNA。"""
+    p_00: FloatProperty(update=_ui_update_factory("形状_密度"), **_ui_meta("形状_密度"))
+    p_01: FloatProperty(update=_ui_update_factory("形状_生命周期"), **_ui_meta("形状_生命周期"))
+    p_02: FloatProperty(update=_ui_update_factory("形状_随机种子"), **_ui_meta("形状_随机种子"))
+    p_03: FloatProperty(update=_ui_update_factory("形状_最小尺寸"), **_ui_meta("形状_最小尺寸"))
+    p_04: FloatProperty(update=_ui_update_factory("形状_最大尺寸"), **_ui_meta("形状_最大尺寸"))
+    p_05: FloatProperty(update=_ui_update_factory("运动_初速度"), **_ui_meta("运动_初速度"))
+    p_06: FloatProperty(update=_ui_update_factory("运动_随机初速度"), **_ui_meta("运动_随机初速度"))
+    p_07: FloatProperty(update=_ui_update_factory(DAMP_KEY), **_ui_meta(DAMP_KEY))
+    p_08: FloatProperty(update=_ui_update_factory("时间_起始帧"), **_ui_meta("时间_起始帧"))
+    p_09: FloatProperty(update=_ui_update_factory("时间_结束帧"), **_ui_meta("时间_结束帧"))
+    p_10: FloatProperty(update=_ui_update_factory(BOOST_CUT_KEY), **_ui_meta(BOOST_CUT_KEY))
+    p_11: FloatProperty(update=_ui_update_factory("边界_杀死强度"), **_ui_meta("边界_杀死强度"))
+    p_12: FloatProperty(update=_ui_update_factory(INWARD_KEY), **_ui_meta(INWARD_KEY))
+    p_13: FloatProperty(update=_ui_update_factory(BOOST_NOISE_KEY), **_ui_meta(BOOST_NOISE_KEY))
+    p_14: FloatProperty(update=_ui_update_factory(NOISE_AMP_KEY), **_ui_meta(NOISE_AMP_KEY))
+    p_15: FloatProperty(update=_ui_update_factory(NOISE_SCALE_KEY), **_ui_meta(NOISE_SCALE_KEY))
+    p_16: FloatProperty(update=_ui_update_factory(WIND_KEY), **_ui_meta(WIND_KEY))
+    p_17: FloatProperty(update=_ui_update_factory(WIND_RANGE_KEY), **_ui_meta(WIND_RANGE_KEY))
+    p_18: FloatProperty(update=_ui_update_factory(RADIAL_KEY), **_ui_meta(RADIAL_KEY))
+    p_19: FloatProperty(update=_ui_update_factory(RADIAL_RANGE_KEY), **_ui_meta(RADIAL_RANGE_KEY))
+    p_20: FloatProperty(update=_ui_update_factory(SCALE_KEY), **_ui_meta(SCALE_KEY))
+    p_21: FloatProperty(update=_ui_update_factory("烘焙_起始帧"), **_ui_meta("烘焙_起始帧"))
+    p_22: FloatProperty(update=_ui_update_factory("烘焙_结束帧"), **_ui_meta("烘焙_结束帧"))
+
+
+def _ui_transform_update_factory(kind, attr):
+    def _update(self, context):
+        if _ui_sync["flag"]:
+            return
+        c = ctrl()
+        if c is None:
+            return
+        if kind == 'EMITTER':
+            ob = _find_system_object(c, EMITTER)
+        elif kind == 'REGION':
+            ob = _find_system_object(c, REGION)
+        else:
+            dirs = _direction_objects(c)
+            ob = dirs[0] if dirs else None
+        if ob is None:
+            return
+        setattr(ob, attr, getattr(self, attr))
+        ob.update_tag(refresh={'DATA'})
+    return _update
+
+
+class CPC_EmitterUI(bpy.types.PropertyGroup):
+    scale: FloatVectorProperty(name="缩放", size=3,
+                               update=_ui_transform_update_factory('EMITTER', 'scale'))
+    location: FloatVectorProperty(name="位置", size=3, subtype='TRANSLATION',
+                                  update=_ui_transform_update_factory('EMITTER', 'location'))
+
+
+class CPC_RegionUI(bpy.types.PropertyGroup):
+    scale: FloatVectorProperty(name="缩放", size=3,
+                               update=_ui_transform_update_factory('REGION', 'scale'))
+    location: FloatVectorProperty(name="位置", size=3, subtype='TRANSLATION',
+                                  update=_ui_transform_update_factory('REGION', 'location'))
+
+
+class CPC_DirectionUI(bpy.types.PropertyGroup):
+    rotation_euler: FloatVectorProperty(name="旋转", size=3, subtype='EULER',
+                                        update=_ui_transform_update_factory('DIRECTION', 'rotation_euler'))
+    location: FloatVectorProperty(name="位置", size=3, subtype='TRANSLATION',
+                                  update=_ui_transform_update_factory('DIRECTION', 'location'))
+
+
+def _sync_ui_props(force=False):
+    """把当前控制器的值刷进面板代理；只写 WindowManager，不写 Object。"""
+    c = ctrl()
+    name = c.name if c else ""
+    if not force and _ui_sync["ctrl"] == name:
+        return
+    wm = bpy.context.window_manager
+    ui = getattr(wm, "cpc_ui", None)
+    if ui is None:
+        return
+    _ui_sync["ctrl"] = name
+    _ui_sync["flag"] = True
+    try:
+        for key, prop in UI_PROP.items():
+            if c is not None and key in c.keys():
+                setattr(ui, prop, float(c[key]))
+        for kind, target, attrs in (
+                ('cpc_emitter_ui', EMITTER, ('scale', 'location')),
+                ('cpc_region_ui', REGION, ('scale', 'location')),
+                ('cpc_direction_ui', None, ('rotation_euler', 'location'))):
+            proxy = getattr(wm, kind, None)
+            if proxy is None or c is None:
+                continue
+            if kind == 'cpc_direction_ui':
+                dirs = _direction_objects(c)
+                ob = dirs[0] if dirs else None
+            else:
+                ob = _find_system_object(c, target)
+            if ob is None:
+                continue
+            for attr in attrs:
+                setattr(proxy, attr, getattr(ob, attr))
+    finally:
+        _ui_sync["flag"] = False
+
 
 _busy = {"flag": False}
 
@@ -2430,6 +2580,7 @@ def set_time_scale(scale):
     c[SCALE_KEY] = v
     c.update_tag(refresh={'DATA'})
     invalidate_bake_state()
+    _sync_ui_props(force=True)
     return True, "整体放慢 → %s（位移与发射量同步缩放；需清缓存重算）" % _slow_label(c)
 
 
@@ -2447,7 +2598,7 @@ def _slow_label(ctrl_ob=None):
 # 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
 # 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
 DAMP_DEBOUNCE = 0.8
-TIMER_VER = 5
+TIMER_VER = 6
 TIMER_NS = "cherrivalier_damp_ver"
 _damp_state = {"ctrl": "", "last": 0.0, "stamp": 0.0, "done": 0.0}
 
@@ -2504,6 +2655,7 @@ def _damp_auto():
         if bpy.app.driver_namespace.get(TIMER_NS) != TIMER_VER:
             return None
         ensure_migrations()
+        _sync_ui_props()
         if _busy["flag"]:
             return 0.5
         c = ctrl()
@@ -4670,14 +4822,23 @@ def _carriers_of_ng(ng):
 
 
 def _draw_params(layout, c, keys):
+    ui = getattr(bpy.context.window_manager, "cpc_ui", None)
+    if ui is None:
+        layout.label(text="面板代理未就绪", icon='ERROR')
+        return
     for key, label in keys:
         if key in c.keys():
-            layout.prop(c, '["%s"]' % key, text=label,
-                        slider=(key == DAMP_KEY))
+            layout.prop(ui, UI_PROP[key], text=label,
+                        slider=(key == DAMP_KEY or key == SCALE_KEY))
 
 
 def _draw_params_two_col(layout, c, groups):
     """两列布局：按"组对"逐行渲染，行数不足的一侧补空行，保证组标题左右对齐"""
+    ui = getattr(bpy.context.window_manager, "cpc_ui", None)
+    if ui is None:
+        layout.label(text="面板代理未就绪", icon='ERROR')
+        return
+
     def count(grp):
         return sum(1 for k, _l in grp[1] if k in c.keys())
 
@@ -4698,14 +4859,23 @@ def _draw_params_two_col(layout, c, groups):
             n = 0
             for key, label in grp[1]:
                 if key in c.keys():
-                    col.prop(c, '["%s"]' % key, text=label,
-                             slider=(key == DAMP_KEY))
+                    col.prop(ui, UI_PROP[key], text=label,
+                             slider=(key == DAMP_KEY or key == SCALE_KEY))
                     n += 1
             # 补齐空行，让下一对标题仍然左右对齐
             for _ in range(n_max - n):
                 col.label(text="")
         if right_g is None:
             row.column().label(text=" ")
+
+
+def _draw_transform(layout, proxy_name, attr, label):
+    """变换字段同样走 WindowManager 代理，避免多选对象批量编辑。"""
+    proxy = getattr(bpy.context.window_manager, proxy_name, None)
+    if proxy is None:
+        layout.label(text="面板代理未就绪", icon='ERROR')
+        return
+    layout.prop(proxy, attr, text=label)
 
 
 class CPC_PT_main(bpy.types.Panel):
@@ -4811,7 +4981,11 @@ def _slow_box(layout, c):
     """整体放慢：只缩放每帧位移，不改参数、不改 fps、不改帧数"""
     box = layout.box()
     box.label(text="整体放慢", icon='TIME')
-    box.prop(c, '["%s"]' % SCALE_KEY, text="速度", slider=True)
+    ui = getattr(bpy.context.window_manager, "cpc_ui", None)
+    if ui is None:
+        box.label(text="面板代理未就绪", icon='ERROR')
+    else:
+        box.prop(ui, UI_PROP[SCALE_KEY], text="速度", slider=True)
     row = box.row(align=True)
     cur = float(c.get(SCALE_KEY, 1.0)) if SCALE_KEY in c.keys() else 1.0
     for scale, txt in TIME_STEPS:
@@ -4908,8 +5082,8 @@ def _page_emitter(layout, ob, c):
     layout.label(text="发射体：%s" % ob.name, icon='MESH_CIRCLE')
     box = layout.box()
     box.label(text="形状")
-    box.prop(ob, "scale", text="缩放")
-    box.prop(ob, "location", text="位置")
+    _draw_transform(box, "cpc_emitter_ui", "scale", "缩放")
+    _draw_transform(box, "cpc_emitter_ui", "location", "位置")
     box = layout.box()
     box.label(text="发射")
     row = box.row(align=True)
@@ -4927,8 +5101,8 @@ def _page_region(layout, ob, c):
     _bake_alert(layout)
     box = layout.box()
     box.label(text="范围")
-    box.prop(ob, "scale", text="缩放")
-    box.prop(ob, "location", text="位置")
+    _draw_transform(box, "cpc_region_ui", "scale", "缩放")
+    _draw_transform(box, "cpc_region_ui", "location", "位置")
     box = layout.box()
     box.label(text="边界")
     _draw_params(box.column(align=True), c, BOUNDARY_ITEMS)
@@ -4954,8 +5128,8 @@ def _page_direction(layout, ob, c):
     else:
         layout.label(text="想多来几股方向：选中本空 Ctrl+D 复制，挪到别处即可", icon='INFO')
     box = layout.box()
-    box.prop(ob, "rotation_euler", text="旋转")
-    box.prop(ob, "location", text="位置")
+    _draw_transform(box, "cpc_direction_ui", "rotation_euler", "旋转")
+    _draw_transform(box, "cpc_direction_ui", "location", "位置")
     box = layout.box()
     box.label(text="运动")
     _draw_params(box.column(align=True), c,
@@ -5003,8 +5177,12 @@ def _page_carrier(layout, ob, c):
     box = layout.box()
     box.label(text="烘焙", icon='FILE_CACHE')
     row = box.row(align=True)
-    row.prop(c, '["烘焙_起始帧"]', text="起")
-    row.prop(c, '["烘焙_结束帧"]', text="止")
+    ui = getattr(bpy.context.window_manager, "cpc_ui", None)
+    if ui is None:
+        row.label(text="面板代理未就绪", icon='ERROR')
+    else:
+        row.prop(ui, UI_PROP["烘焙_起始帧"], text="起")
+        row.prop(ui, UI_PROP["烘焙_结束帧"], text="止")
     _s, e0 = bake_range(c)
     if e0 < bpy.context.scene.frame_end:
         box.label(text="%d 帧之后不再续算，会冻结在末帧" % e0, icon='ERROR')
@@ -5178,7 +5356,8 @@ _CLASSES = (
            CPC_OT_bind, CPC_OT_select,
            CPC_OT_bake, CPC_OT_clear,
            CPC_OT_sync_system_names,
-           CPC_PT_main, CPC_PT_add, CPC_PT_params)
+           CPC_PT_main, CPC_PT_add, CPC_PT_params,
+           CPC_UIProps, CPC_EmitterUI, CPC_RegionUI, CPC_DirectionUI)
 
 
 def register():
@@ -5191,6 +5370,18 @@ def register():
             bpy.utils.register_class(cls)
         except ValueError:
             pass
+    for attr, cls in (("cpc_ui", CPC_UIProps),
+                      ("cpc_emitter_ui", CPC_EmitterUI),
+                      ("cpc_region_ui", CPC_RegionUI),
+                      ("cpc_direction_ui", CPC_DirectionUI)):
+        try:
+            setattr(bpy.types.WindowManager, attr, PointerProperty(type=cls))
+        except (ValueError, AttributeError):
+            pass
+    try:
+        _sync_ui_props(force=True)
+    except Exception as ex:
+        log("面板代理同步失败:", ex)
     try:
         for p in check_sockets():
             log("!! socket 校验:", p)
@@ -5222,6 +5413,11 @@ def unregister():
             bpy.app.handlers.save_pre.remove(_on_save_pre)
     except Exception:
         pass
+    for attr in ("cpc_ui", "cpc_emitter_ui", "cpc_region_ui", "cpc_direction_ui"):
+        try:
+            delattr(bpy.types.WindowManager, attr)
+        except (AttributeError, RuntimeError):
+            pass
     for cls in reversed(_CLASSES):
         try:
             bpy.utils.unregister_class(cls)

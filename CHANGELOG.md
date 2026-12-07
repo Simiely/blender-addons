@@ -4,6 +4,20 @@
 
 ---
 
+## cherrivalier_particle_panel v2.5.30（2026-12-07）
+
+**修复多选控制器时改一个参数会影响整套系统的所有副本。**
+
+- 根因：面板用 `layout.prop(c, '["key"]')` 直接写对象自定义属性，Blender 2.8+
+  默认把属性编辑应用到所有选中对象；选中多个 `CTRL_粒子参数` 时改滑块会写全部。
+- 改法：面板改读 WindowManager 上的 `CPC_UIProps` / `CPC_EmitterUI` /
+  `CPC_RegionUI` / `CPC_DirectionUI` 代理，update 回调只写 `ctrl()` 当前系统；
+  参数、烘焙区间与发射体/区域/方向的变换字段全部覆盖。
+- 五档按钮原本就走 Operator，行为不变；Timer 每 0.5 秒把当前控制器值同步回代理。
+- 回归：146 项（新增多选下缩放与发射体位置隔离 4 项）
+
+---
+
 ## cherrivalier_particle_panel v2.5.29（2026-12-07）
 
 **修复清缓存后的进度状态残留；同步使用文档版本。**

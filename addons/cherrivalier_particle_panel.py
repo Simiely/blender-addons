@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 33),
+    "version": (2, 5, 34),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -2576,7 +2576,7 @@ def _slow_label(ctrl_ob=None):
 # 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
 # 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
 DAMP_DEBOUNCE = 0.8
-TIMER_VER = 9
+TIMER_VER = 10
 TIMER_NS = "cherrivalier_damp_ver"
 _damp_state = {"ctrl": "", "last": 0.0, "stamp": 0.0, "done": 0.0}
 
@@ -2632,7 +2632,9 @@ def _damp_auto():
         # 版本号对不上说明是旧插件留下的定时器，返回 None 让它自己注销
         if bpy.app.driver_namespace.get(TIMER_NS) != TIMER_VER:
             return None
-        ensure_migrations()
+        # 迁移只在 register / load_post / build_system / duplicate_system 跑。
+        # 不要放进 0.5 秒定时器：迁移会碰 Action / 自定义属性 / 父级，
+        # 渲染时每 0.5 秒触发一次依赖图更新，画面就会一直刷新/抖。
         if _busy["flag"]:
             return 0.5
         c = ctrl()

@@ -4,6 +4,17 @@
 
 ---
 
+## cherrivalier_particle_panel v2.5.34（2026-12-07）
+
+**修复渲染画面每 0.5 秒刷新/抖动：定时器不再跑整套迁移。**
+
+- `_damp_auto()` 只保留阻尼去抖逻辑；`ensure_migrations()` 仍挂在
+  register / load_post / build_system / duplicate_system，不再每 0.5 秒碰
+  Action、自定义属性、父级，避免渲染时反复触发依赖图更新。
+- 回归：149 项（新增「定时器不再跑迁移」）
+
+---
+
 ## cherrivalier_particle_panel v2.5.33（2026-12-07）
 
 **修复参数载体共用 Action 导致改基础关键帧时副本联动；清理未烘焙警告。**

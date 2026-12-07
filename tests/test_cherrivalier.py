@@ -559,6 +559,11 @@ def run():
     # 8.5 页面归属回归：断言每个页面画的是自己那组参数。
     # v2.5.5 往 GROUPS 末尾追加「力场」后，_page_region 的 GROUPS[-1] 指到了力场，
     # 显示区域页的杀死强度/噪波被顶掉（v2.5.7 修）。这里直接抓 prop() 的 text。
+    if not check("0.5 秒定时器不再跑迁移",
+                 "ensure_migrations" not in m._damp_auto.__code__.co_names,
+                 m._damp_auto.__code__.co_names):
+        fails.append("timer_migration")
+
     log("=== 8.5 页面归属回归 ===")
 
     class _R:

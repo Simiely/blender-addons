@@ -11,7 +11,7 @@
 
 ### reference
 
-- [Cherrivalier 粒子控制台 · 使用方案](./docs/Cherrivalier粒子控制台使用方案.md) — v5.1 使用方案：第 0 节为当前面板速查（插件 v2.5.31），第 1 节起为底层节点参考。
+- [Cherrivalier 粒子控制台 · 使用方案](./docs/Cherrivalier粒子控制台使用方案.md) — v5.2 使用方案：第 0 节为当前面板速查（插件 v2.5.32），第 1 节起为底层节点参考。
 - [知识总结 · Blender 插件技术事实与不变量](./docs/知识总结.md) — 插件加载、draw 写权限、外观参数归属、预览快照、无头能力边界、数值类型、渲染输出与验证入口。
 
 ### explanation

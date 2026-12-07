@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 31),
+    "version": (2, 5, 32),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -180,7 +180,7 @@ BOOST_NOISE_KEY = "边界_噪波总控"
 SCALE_UI = {
     "min": 1e-6, "max": 1e6,
     "soft_min": 0.0, "soft_max": 4.0,
-    "step": 0.1, "precision": 1, "default": 1.0,
+    "step": 0.1, "precision": 3, "default": 1.0,
     "description": "速度系数：<1 减速 / 1 原速 / >1 加速；可输入任意正数，位移与发射量同步缩放",
 }
 
@@ -1154,6 +1154,34 @@ def ensure_param_holder():
     return True
 
 
+def ensure_param_animation():
+    """v2.5.32：把控制器上的关键帧 Action 同步挂到参数载体上。
+
+    旧工程的关键帧仍在 CTRL_粒子参数 上；参数迁到 PARAM 后驱动读 PARAM，
+    不把 Action 挂过去，动画就看起来“归零/没反应”。这里保持共享 Action
+    原样（多个副本本来就共用同一个 Action），只补挂到 PARAM 并选对 slot。
+    幂等：PARAM 已有 Action 就跳过。
+    """
+    for co in _system_ctrls():
+        p = _params_of_ctrl(co)
+        if p is None:
+            continue
+        ad_co = co.animation_data
+        act = ad_co.action if ad_co else None
+        if act is None:
+            continue
+        ad = p.animation_data_create()
+        if ad.action is not None:
+            continue
+        ad.action = act
+        try:
+            if getattr(act, "is_action_layered", False) and len(act.slots):
+                ad.action_slot = act.slots[0]
+        except Exception as ex:
+            log("参数载体 action slot 绑定失败:", p.name, ex)
+    return True
+
+
 def ensure_migrations():
     """旧工程迁移的**唯一总入口**。幂等；定时器 / load_post / register / build_system 都走这里。
 
@@ -1162,7 +1190,7 @@ def ensure_migrations():
     （名字是"发射缩放"，实际当总入口用），读代码的人不知道该往哪挂，
     加参数组时就容易漏掉覆盖 —— v2.5.7 的页面错位正是这种"顺手塞"的连带后果。
     """
-    for fn in (ensure_param_holder,
+    for fn in (ensure_param_holder, ensure_param_animation,
                ensure_damping_param, ensure_scale_ui, ensure_emit_scale,
                ensure_boundary_boost, ensure_boundary_noise,
                ensure_force_field,
@@ -2528,7 +2556,7 @@ def _slow_label(ctrl_ob=None):
 # 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
 # 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
 DAMP_DEBOUNCE = 0.8
-TIMER_VER = 7
+TIMER_VER = 8
 TIMER_NS = "cherrivalier_damp_ver"
 _damp_state = {"ctrl": "", "last": 0.0, "stamp": 0.0, "done": 0.0}
 

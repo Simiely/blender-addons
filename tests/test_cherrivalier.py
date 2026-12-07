@@ -153,7 +153,7 @@ def run():
                  and ui.get("min", 1e9) <= 2e-6
                  and abs(float(ui.get("default", 0.0)) - 1.0) < 1e-6, ui):
         fails.append("scale_ui")
-    if not check("面板数值精度 1 位小数", m.SCALE_UI["precision"] == 1,
+    if not check("面板数值精度 3 位小数", m.SCALE_UI["precision"] == 3,
                  m.SCALE_UI["precision"]):
         fails.append("precision")
     bpy.ops.cpc.set_time_scale(scale=1.0)
@@ -1122,6 +1122,32 @@ def run():
                      and abs(float(pb.get(m.SCALE_KEY, 1.0)) - old_b) < 1e-4,
                      (pa.get(m.SCALE_KEY), pb.get(m.SCALE_KEY), old_b)):
             fails.append("holder_isolation")
+
+    log("=== 8.14 关键帧迁移到参数载体（v2.5.32）===")
+    c = m.ctrl()
+    p = m.params()
+    if p.animation_data and p.animation_data.action:
+        p.animation_data_clear()
+    c["形状_密度"] = 10.0
+    c.keyframe_insert('["形状_密度"]', frame=1)
+    c["形状_密度"] = 20.0
+    c.keyframe_insert('["形状_密度"]', frame=10)
+    m.ensure_param_animation()
+    linked = bool(p.animation_data and p.animation_data.action is c.animation_data.action)
+    if not check("参数载体挂上同一个 Action", linked,
+                 p.animation_data.action.name if p.animation_data and p.animation_data.action else None):
+        fails.append("anim_link")
+    bpy.context.scene.frame_set(10)
+    bpy.context.view_layer.update()
+    if not check("第 10 帧参数载体跟随关键帧", abs(float(p.get("形状_密度", 0.0)) - 20.0) < 1e-4,
+                 p.get("形状_密度")):
+        fails.append("anim_eval10")
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    if not check("第 1 帧参数载体跟随关键帧", abs(float(p.get("形状_密度", 0.0)) - 10.0) < 1e-4,
+                 p.get("形状_密度")):
+        fails.append("anim_eval1")
+    bpy.context.scene.frame_set(0)
 
     log("=== 9. 清理 ===")
     try:

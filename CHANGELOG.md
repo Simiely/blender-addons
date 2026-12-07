@@ -4,6 +4,17 @@
 
 ---
 
+## cherrivalier_particle_panel v2.5.32（2026-12-07）
+
+**修复参数迁到 PARAM 后旧关键帧不生效、看起来“归零”。**
+
+- `ensure_param_animation()`：把控制器上已有的关键帧 Action 同步挂到参数载体，
+  保留共享 Action 与 Blender 5.3 的 action slot；幂等，PARAM 已有 Action 则跳过。
+- 速度系数 UI 精度从 1 位改为 3 位：`0.003` 不会再显示成 `0.0`。
+- 回归：149 项（新增 Action 挂载 / 第 1 帧 / 第 10 帧求值 3 项）
+
+---
+
 ## cherrivalier_particle_panel v2.5.31（2026-12-07）
 
 **回退代理方案，改为专属参数载体 Object；UI 直接显示工程里真实保存的值。**

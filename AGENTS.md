@@ -1,6 +1,6 @@
 # AGENTS.md · 项目规则
 
-> 📌 **文档基线**：2026-12-07 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.32（commit `ef6fc55`）
+> 📌 **文档基线**：2026-12-07 · repo-kit 2.10.0 / spec 3.0.0 + cherrivalier_particle_panel v2.5.33（commit `d845c62`）
 > **更新文档/代码后，请更新此行**（日期 + 新 commit hash），并在 CHANGELOG 追加版本
 
 ## 技术栈

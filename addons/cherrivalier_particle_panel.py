@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 32),
+    "version": (2, 5, 33),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -574,6 +574,10 @@ def params():
     return _params_of_ctrl(ctrl())
 
 
+def _all_params():
+    return [p for p in (_params_of_ctrl(co) for co in _system_ctrls()) if p is not None]
+
+
 def _tpl_params():
     return _params_of_ctrl(_tpl_ctrl())
 
@@ -1077,11 +1081,12 @@ def time_scale(ctrl_ob=None):
 
 
 def ensure_scale_ui():
-    """旧工程迁移：给速度系数补自定义属性 UI 元数据（滑块能拖、手输不被夹）。"""
-    c = _tpl_params()
-    if not c:
-        return False
-    return _set_prop_ui(c, SCALE_KEY, SCALE_UI)
+    """旧工程迁移：给每套参数载体的速度系数补 UI 元数据（滑块能拖、手输不被夹）。"""
+    ok = False
+    for p in _all_params():
+        if _set_prop_ui(p, SCALE_KEY, SCALE_UI):
+            ok = True
+    return ok
 
 
 def ensure_emit_scale():
@@ -1154,31 +1159,46 @@ def ensure_param_holder():
     return True
 
 
+ACTION_FLAG = "参数_动作"
+
+
 def ensure_param_animation():
-    """v2.5.32：把控制器上的关键帧 Action 同步挂到参数载体上。
+    """v2.5.33：每个参数载体使用**自己的 Action 副本**，关键帧互不影响。
 
     旧工程的关键帧仍在 CTRL_粒子参数 上；参数迁到 PARAM 后驱动读 PARAM，
-    不把 Action 挂过去，动画就看起来“归零/没反应”。这里保持共享 Action
-    原样（多个副本本来就共用同一个 Action），只补挂到 PARAM 并选对 slot。
-    幂等：PARAM 已有 Action 就跳过。
+    必须把 Action 挂到 PARAM。但若多个 PARAM 共用同一个 Action，
+    改基础的关键帧会连带改副本（v2.5.32 的问题）。这里给每个 PARAM
+    复制独立 Action，保留关键帧/插值/slot；幂等：已是我们建的副本就跳过。
     """
     for co in _system_ctrls():
         p = _params_of_ctrl(co)
         if p is None:
             continue
         ad_co = co.animation_data
-        act = ad_co.action if ad_co else None
-        if act is None:
+        src = ad_co.action if ad_co else None
+        if src is None:
             continue
         ad = p.animation_data_create()
-        if ad.action is not None:
-            continue
-        ad.action = act
+        cur = ad.action
+        marked = p.get(ACTION_FLAG, "")
+        if cur is not None:
+            if marked == cur.name and cur.users <= 1:
+                continue
+            if cur.users <= 1 and cur.name.startswith(p.name):
+                p[ACTION_FLAG] = cur.name
+                continue
+            if cur.users <= 1 and not cur.name.startswith(p.name):
+                # 用户自己挂的独立 Action，别覆盖
+                continue
+        dup = src.copy()
+        dup.name = p.name + "Action"
+        ad.action = dup
         try:
-            if getattr(act, "is_action_layered", False) and len(act.slots):
-                ad.action_slot = act.slots[0]
+            if getattr(dup, "is_action_layered", False) and len(dup.slots):
+                ad.action_slot = dup.slots[0]
         except Exception as ex:
             log("参数载体 action slot 绑定失败:", p.name, ex)
+        p[ACTION_FLAG] = dup.name
     return True
 
 
@@ -2556,7 +2576,7 @@ def _slow_label(ctrl_ob=None):
 # 这里用 0.5 秒轮询 + 0.8 秒去抖：值稳定后自动写入并清缓存，
 # 拖动过程中不打断，烘焙中也不动（不能清掉正在烤的东西）。
 DAMP_DEBOUNCE = 0.8
-TIMER_VER = 8
+TIMER_VER = 9
 TIMER_NS = "cherrivalier_damp_ver"
 _damp_state = {"ctrl": "", "last": 0.0, "stamp": 0.0, "done": 0.0}
 
@@ -4964,28 +4984,8 @@ def _slow_box(layout, c):
     box.label(text="轨迹形状不变，只是整体变慢；改完要清缓存", icon='BLANK1')
 
 
-def _bake_alert(layout):
-    """未烘焙时给一条醒目提示。
-
-    Simulation Zone 的状态**只在顺序播放或烘焙后才可靠**。定帧不动时用 Cycles
-    渲染，每次同步都得把全部帧从头重解一遍 —— 症状就是「粒子一直在抖 / 渲染一直
-    在刷新」。这不是插件在动它，是模拟区没定帧。点「烘焙」即可。
-    """
-    try:
-        if not needs_bake():
-            return
-    except Exception:
-        return
-    box = layout.box()
-    box.alert = True
-    box.label(text="模拟未烘焙 —— 定帧下渲染会抖、会一直刷新", icon='ERROR')
-    box.label(text="Simulation Zone 只有顺序播放或烘焙后状态才可靠", icon='BLANK1')
-    box.label(text="点下方「烘焙」把这一段定帧，之后画面完全静止", icon='INFO')
-
-
 def _page_ctrl(layout, ob, c):
     layout.label(text="参数控制器：%s" % ob.name, icon='EMPTY_DATA')
-    _bake_alert(layout)
     _summary(layout, c)
 
     ng = _ng_of_ctrl(c)
@@ -5064,7 +5064,6 @@ def _page_emitter(layout, ob, c):
 
 def _page_region(layout, ob, c):
     layout.label(text="显示区域：%s" % ob.name, icon='MESH_CUBE')
-    _bake_alert(layout)
     box = layout.box()
     box.label(text="范围")
     box.prop(ob, "scale", text="缩放")
@@ -5130,7 +5129,6 @@ def _page_force_range(layout, ob, c):
 
 def _page_carrier(layout, ob, c):
     layout.label(text="粒子载体：%s" % ob.name, icon='POINTCLOUD_DATA')
-    _bake_alert(layout)
     baked, stale = is_baked(), needs_bake(c)
     busy = _busy["flag"]
     shared = _carriers_of_ng(_ng_of_ctrl(c))

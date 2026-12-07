@@ -625,48 +625,6 @@ def run():
                  not any(x in dir_txt for x in ("杀死强度", "噪波强度"))):
         fails.append("ui_leak2")
 
-    # 未烘焙警告：Simulation Zone 没定帧时，Cycles 定帧渲染会一直重解/抖动
-    class _R2:
-        def __init__(self, sink):
-            self.sink = sink
-
-        def __getattr__(self, k):
-            if k == "label":
-                def _lab(*a, **kw):
-                    self.sink.append(str(kw.get("text", "")))
-                    return _R2(self.sink)
-                return _lab
-            return lambda *a, **kw: _R2(self.sink)
-
-        def box(self):
-            return _R2(self.sink)
-
-        def column(self, align=False):
-            return _R2(self.sink)
-
-        def row(self, align=True):
-            return _R2(self.sink)
-
-        def split(self, factor=0.5, align=False):
-            return _R2(self.sink)
-
-        def progress(self, **kw):
-            return None
-
-        def operator(self, *a, **kw):
-            return _R2(self.sink)
-
-        def menu(self, *a, **kw):
-            return _R2(self.sink)
-
-    sink = []
-    m._bake_alert(_R2(sink))
-    if not check("未烘焙时给出醒目警告", any("模拟未烘焙" in t for t in sink), sink):
-        fails.append("bake_alert")
-    if not check("警告里指明了出路（点烘焙）",
-                 any("烘焙" in t for t in sink)):
-        fails.append("bake_alert_hint")
-
     log("=== 8.6 多发射方向（v2.5.9）===")
     objs = m._direction_objects()
     if not check("默认只有一股方向", len(objs) == 1, [o.name for o in objs]):
@@ -904,6 +862,18 @@ def run():
         bpy.data.objects.remove(loose, do_unlink=True)
 
         # 副本名字都带 .001：路由必须按前缀认，并且能画出「当前系统」
+        class _R2:
+            def __init__(self, sink):
+                self.sink = sink
+
+            def __getattr__(self, k):
+                if k == "label":
+                    def _lab(*a, **kw):
+                        self.sink.append(str(kw.get("text", "")))
+                        return _R2(self.sink)
+                    return _lab
+                return lambda *a, **kw: _R2(self.sink)
+
         class _DR2:
             def __init__(self, sink):
                 self.layout = _R2(sink)
@@ -917,7 +887,7 @@ def run():
             bpy.types.CPC_PT_params.draw(_DR2(sink), bpy.context)
             ok_draw = True
         except Exception as ex:
-            log("    副本控制器页绘制异常:", ex)
+            log("    副本控制器页绘制异常: %s" % ex)
             ok_draw = False
         if not check("副本控制器页可绘制", ok_draw):
             fails.append("multi_draw")
@@ -1133,10 +1103,20 @@ def run():
     c["形状_密度"] = 20.0
     c.keyframe_insert('["形状_密度"]', frame=10)
     m.ensure_param_animation()
-    linked = bool(p.animation_data and p.animation_data.action is c.animation_data.action)
-    if not check("参数载体挂上同一个 Action", linked,
-                 p.animation_data.action.name if p.animation_data and p.animation_data.action else None):
+    linked = bool(p.animation_data and p.animation_data.action)
+    if not check("参数载体挂上独立 Action", linked,
+                 p.animation_data.action.name if linked else None):
         fails.append("anim_link")
+    holders = [m._params_of_ctrl(co) for co in m._system_ctrls()]
+    acts = [h.animation_data.action for h in holders
+            if h is not None and h.animation_data and h.animation_data.action]
+    if not check("有动画的参数载体 Action 全部独立",
+                 len({a.name for a in acts}) == len(acts),
+                 [a.name for a in acts]):
+        fails.append("anim_shared")
+    p2 = next((h for h in holders
+               if h is not None and h is not p and h.animation_data
+               and h.animation_data.action), None)
     bpy.context.scene.frame_set(10)
     bpy.context.view_layer.update()
     if not check("第 10 帧参数载体跟随关键帧", abs(float(p.get("形状_密度", 0.0)) - 20.0) < 1e-4,
@@ -1147,6 +1127,16 @@ def run():
     if not check("第 1 帧参数载体跟随关键帧", abs(float(p.get("形状_密度", 0.0)) - 10.0) < 1e-4,
                  p.get("形状_密度")):
         fails.append("anim_eval1")
+    # 改基础的关键帧，副本不应联动
+    if p2 is not None and p2.animation_data is not None:
+        bpy.context.scene.frame_set(10)
+        p["形状_密度"] = 30.0
+        p.keyframe_insert('["形状_密度"]', frame=10)
+        bpy.context.view_layer.update()
+        if not check("改基础关键帧不影响副本",
+                     abs(float(p2.get("形状_密度", 0.0)) - 20.0) < 1e-4,
+                     p2.get("形状_密度")):
+            fails.append("anim_cross")
     bpy.context.scene.frame_set(0)
 
     log("=== 9. 清理 ===")

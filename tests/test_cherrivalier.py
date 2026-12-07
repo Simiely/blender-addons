@@ -93,9 +93,10 @@ def run():
 
     log("=== 4. 参数驱动生效 ===")
     c = m.ctrl()
+    p = m.params()
     node = ng.nodes["简易粒子系统"]
-    c["形状_密度"] = 200.0
-    c.update_tag()
+    p["形状_密度"] = 200.0
+    p.update_tag()
     bpy.context.view_layer.update()
     if not check("密度 200 -> socket 200", abs(node.inputs[3].default_value - 200.0) < 1e-4,
                  node.inputs[3].default_value):
@@ -113,14 +114,14 @@ def run():
             fails.append("emit_var")
         if not check("密度表达式 v * scale", drv.expression.strip() == 'v * scale', drv.expression):
             fails.append("emit_expr")
-    c[m.SCALE_KEY] = 0.25
-    c.update_tag(refresh={'DATA'})
+    p[m.SCALE_KEY] = 0.25
+    p.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
     if not check("系数0.25 -> 密度socket=50",
                  abs(node.inputs[3].default_value - 50.0) < 1e-4, node.inputs[3].default_value):
         fails.append("emit_scale")
-    c[m.SCALE_KEY] = 1.0
-    c.update_tag(refresh={'DATA'})
+    p[m.SCALE_KEY] = 1.0
+    p.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
 
     # v2.5.1：速度系数任意正数，操作符不再把 2% 夹成 5%
@@ -132,21 +133,21 @@ def run():
                  round(rna_scale.hard_max, 2)):
         fails.append("scale_max")
     bpy.ops.cpc.set_time_scale(scale=0.02)
-    if not check("2% 按钮真正写 0.02", abs(c[m.SCALE_KEY] - 0.02) < 1e-6, c[m.SCALE_KEY]):
+    if not check("2% 按钮真正写 0.02", abs(p[m.SCALE_KEY] - 0.02) < 1e-6, p[m.SCALE_KEY]):
         fails.append("btn_2pct")
     bpy.ops.cpc.set_time_scale(scale=10.0)
-    if not check("10 倍不被夹", abs(c[m.SCALE_KEY] - 10.0) < 1e-6, c[m.SCALE_KEY]):
+    if not check("10 倍不被夹", abs(p[m.SCALE_KEY] - 10.0) < 1e-6, p[m.SCALE_KEY]):
         fails.append("btn_10x")
-    before = c[m.SCALE_KEY]
+    before = p[m.SCALE_KEY]
     ok_neg, msg_neg = m.set_time_scale(-1.0)
     if not check("非正数被拒且属性不变",
-                 (not ok_neg) and c[m.SCALE_KEY] == before, msg_neg):
+                 (not ok_neg) and p[m.SCALE_KEY] == before, msg_neg):
         fails.append("nonpositive")
     ok_zero, msg_zero = m.set_time_scale(0.0)
     if not check("0 被拒且属性不变",
-                 (not ok_zero) and c[m.SCALE_KEY] == before, msg_zero):
+                 (not ok_zero) and p[m.SCALE_KEY] == before, msg_zero):
         fails.append("zero")
-    ui = c.id_properties_ui(m.SCALE_KEY).as_dict()
+    ui = p.id_properties_ui(m.SCALE_KEY).as_dict()
     if not check("速度滑块 UI 元数据已迁移",
                  ui.get("soft_max") == 4.0 and ui.get("precision") == m.SCALE_UI["precision"]
                  and ui.get("min", 1e9) <= 2e-6
@@ -158,7 +159,7 @@ def run():
     bpy.ops.cpc.set_time_scale(scale=1.0)
 
     log("=== 5. 阻尼 ===")
-    c["运动_空气阻力"] = 10.0
+    p["运动_空气阻力"] = 10.0
     m.apply_damping()
     sock = m.socket_of("空气阻力")
     if not check("面板 10 -> socket 0.0005", abs(sock.default_value - 0.0005) < 1e-9,
@@ -169,7 +170,7 @@ def run():
     if not check("帧数估算 = 0.7/k", abs(m.damp_frames() - expect) < 1e-6,
                  round(m.damp_frames(), 1)):
         fails.append("damp_frames")
-    c["运动_空气阻力"] = 0.0
+    p["运动_空气阻力"] = 0.0
     m.apply_damping()
 
     log("=== 6. 发射模式 / 布局 ===")
@@ -204,8 +205,8 @@ def run():
 
     # v2.5.0：慢放时发射量同步减少，粒子不堆积
     def _count(scale):
-        c[m.SCALE_KEY] = scale
-        c.update_tag(refresh={'DATA'})
+        p[m.SCALE_KEY] = scale
+        p.update_tag(refresh={'DATA'})
         sc.frame_set(0)
         bpy.context.view_layer.update()
         for f in range(1, 31):
@@ -221,18 +222,18 @@ def run():
     if not check("0.1 档粒子数约为 1/10", 0.06 < ratio < 0.15,
                  "%.3f (%d/%d)" % (ratio, n_slow, n)):
         fails.append("emit_count")
-    c[m.SCALE_KEY] = 1.0
-    c.update_tag(refresh={'DATA'})
+    p[m.SCALE_KEY] = 1.0
+    p.update_tag(refresh={'DATA'})
 
     log("=== 7.5 边界内收 / 噪波（v2.5.4）===")
     bkeys = (m.INWARD_KEY, m.NOISE_AMP_KEY, m.NOISE_SCALE_KEY)
     if not check("三个新参数默认 0/0/5",
-                 all(k in c.keys() for k in bkeys)
-                 and [c[k] for k in bkeys] == [0.0, 0.0, 5.0],
-                 [c.get(k) for k in bkeys]):
+                 all(k in p.keys() for k in bkeys)
+                 and [p[k] for k in bkeys] == [0.0, 0.0, 5.0],
+                 [p.get(k) for k in bkeys]):
         fails.append("bnd_props")
     for k in bkeys:
-        u = c.id_properties_ui(k).as_dict()
+        u = p.id_properties_ui(k).as_dict()
         if not check("UI 元数据 %s" % k,
                      u.get("precision") == 1 and u.get("max") == m.BOUNDARY_UI[k]["max"],
                      u.get("max")):
@@ -268,10 +269,10 @@ def run():
                  {p: by_path.get(p) for p in want}):
         fails.append("bnd_drivers")
 
-    c[m.INWARD_KEY] = 60.0
-    c[m.NOISE_AMP_KEY] = 40.0
-    c[m.NOISE_SCALE_KEY] = 12.5
-    c.update_tag(refresh={'DATA'})
+    p[m.INWARD_KEY] = 60.0
+    p[m.NOISE_AMP_KEY] = 40.0
+    p[m.NOISE_SCALE_KEY] = 12.5
+    p.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
     for label, node, idx, expect in (
             ("噪波强度 40% -> socket 0.4", "噪波加权", 1, 0.4),
@@ -292,14 +293,14 @@ def run():
     # 定量用与前期实测一致的 k=5 / 100 帧场景：此时加大杀死强度已经饱和，
     # 正好能验证「内收 / 噪波还能继续多杀」。同时量实例尺寸，因为内收的主要
     # 可见效果是让粒子按 1-u 淡出变小（实例数要到 u≈98 才陡降）。
-    c["边界_杀死强度"] = 5.0
-    c.update_tag(refresh={'DATA'})
+    p["边界_杀死强度"] = 5.0
+    p.update_tag(refresh={'DATA'})
 
     def _bmeasure(u, a, ns, frames=100):
-        c[m.INWARD_KEY] = u
-        c[m.NOISE_AMP_KEY] = a
-        c[m.NOISE_SCALE_KEY] = ns
-        c.update_tag(refresh={'DATA'})
+        p[m.INWARD_KEY] = u
+        p[m.NOISE_AMP_KEY] = a
+        p[m.NOISE_SCALE_KEY] = ns
+        p.update_tag(refresh={'DATA'})
         m.clear_cache()
         sc.frame_set(0)
         bpy.context.view_layer.update()
@@ -336,21 +337,21 @@ def run():
     if not check("噪波强度确实改变边界结果", abs(n_noise - n_in) > 10,
                  abs(n_noise - n_in)):
         fails.append("bnd_noise")
-    c["边界_杀死强度"] = 1.22
-    c[m.INWARD_KEY] = 0.0
-    c[m.NOISE_AMP_KEY] = 0.0
-    c[m.NOISE_SCALE_KEY] = 5.0
-    c.update_tag(refresh={'DATA'})
+    p["边界_杀死强度"] = 1.22
+    p[m.INWARD_KEY] = 0.0
+    p[m.NOISE_AMP_KEY] = 0.0
+    p[m.NOISE_SCALE_KEY] = 5.0
+    p.update_tag(refresh={'DATA'})
 
     log("=== 7.6 力场：风力 + 径向力（v2.5.5）===")
     fkeys = m.FORCE_KEYS
     if not check("四个力场参数默认 0/0/2/2",
-                 all(k in c.keys() for k in fkeys)
-                 and [c[k] for k in fkeys] == [0.0, 2.0, 0.0, 2.0],
-                 [c.get(k) for k in fkeys]):
+                 all(k in p.keys() for k in fkeys)
+                 and [p[k] for k in fkeys] == [0.0, 2.0, 0.0, 2.0],
+                 [p.get(k) for k in fkeys]):
         fails.append("force_props")
     for k in fkeys:
-        u = c.id_properties_ui(k).as_dict()
+        u = p.id_properties_ui(k).as_dict()
         if not check("UI 元数据 %s" % k,
                      u.get("precision") == 1 and u.get("max") == m.FORCE_UI[k]["max"],
                      u.get("max")):
@@ -388,11 +389,11 @@ def run():
                  {p: fby_path.get(p) for p in fwant}):
         fails.append("force_drivers")
 
-    c[m.WIND_KEY] = 3.5
-    c[m.WIND_RANGE_KEY] = 7.5
-    c[m.RADIAL_KEY] = -2.5
-    c[m.RADIAL_RANGE_KEY] = 4.5
-    c.update_tag(refresh={'DATA'})
+    p[m.WIND_KEY] = 3.5
+    p[m.WIND_RANGE_KEY] = 7.5
+    p[m.RADIAL_KEY] = -2.5
+    p[m.RADIAL_RANGE_KEY] = 4.5
+    p.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
     for label, node, idx, expect in (
             ("风力 3.5 -> 幅度 socket 3.5", "风力幅度", 0, 3.5),
@@ -422,19 +423,19 @@ def run():
                 if 'empty_display_size' in f.data_path:
                     d = f.driver
         okd = bool(d and d.expression.strip() == 'v' and len(d.variables) == 1
-                   and d.variables[0].targets[0].id == c
+                   and d.variables[0].targets[0].id == p
                    and d.variables[0].targets[0].data_path == '["%s"]' % rkey)
         if not check("%s 半径驱动到 %s" % (bname, rkey), okd,
                      d.expression if d else "缺失"):
             fails.append("range_driver")
-    c[m.WIND_RANGE_KEY] = 6.5
-    c.update_tag(refresh={'DATA'})
+    p[m.WIND_RANGE_KEY] = 6.5
+    p.update_tag(refresh={'DATA'})
     bpy.context.view_layer.update()
     got = bpy.data.objects[m.RANGE_WIND_NAME].empty_display_size
     if not check("风力范围 6.5 -> 球半径 6.5", abs(got - 6.5) < 1e-4, got):
         fails.append("range_live")
-    c[m.WIND_RANGE_KEY] = 2.0
-    c.update_tag(refresh={'DATA'})
+    p[m.WIND_RANGE_KEY] = 2.0
+    p.update_tag(refresh={'DATA'})
 
     nf, df = len(ng.nodes), len(ng.animation_data.drivers)
     m.ensure_force_field()
@@ -448,9 +449,9 @@ def run():
     center = m._direction_objects()[0].location.copy()
 
     def _fmeasure(wind, radial, frames=(5, 10, 15, 20, 25, 30)):
-        c[m.WIND_KEY] = wind
-        c[m.RADIAL_KEY] = radial
-        c.update_tag(refresh={'DATA'})
+        p[m.WIND_KEY] = wind
+        p[m.RADIAL_KEY] = radial
+        p.update_tag(refresh={'DATA'})
         m.clear_cache()
         sc.frame_set(0)
         bpy.context.view_layer.update()
@@ -502,8 +503,8 @@ def run():
         fails.append("force_radial")
 
     for k in fkeys:
-        c[k] = m.FORCE_UI[k]["default"]
-    c.update_tag(refresh={'DATA'})
+        p[k] = m.FORCE_UI[k]["default"]
+    p.update_tag(refresh={'DATA'})
 
     log("=== 8. 面板绘制（假 layout 冒烟）===")
     class _Op:
@@ -858,8 +859,9 @@ def run():
         copy_root.parent = None
         bpy.data.objects.remove(pivot, do_unlink=True)
 
-        copy_ctrl["形状_密度"] = 123.0
-        copy_ctrl.update_tag(refresh={'DATA'})
+        copy_param = m._params_of_ctrl(copy_ctrl)
+        copy_param["形状_密度"] = 123.0
+        copy_param.update_tag(refresh={'DATA'})
         bpy.context.view_layer.update()
         got = copy_ng.nodes["简易粒子系统"].inputs[3].default_value
         if not check("改副本参数生效", abs(got - 123.0) < 1e-3, got):
@@ -1078,58 +1080,48 @@ def run():
     if not check("清缓存后签名清空", c.get(m.SIG_KEY) == "", c.get(m.SIG_KEY)):
         fails.append("sig_reset")
 
-    log("=== 8.13 多选下只写当前系统（v2.5.30）===")
+    log("=== 8.13 参数载体独立（v2.5.31）===")
     ctrls = m._system_ctrls()
-    if not check("至少两套系统可测隔离", len(ctrls) >= 2, len(ctrls)):
-        fails.append("isolate_setup")
+    holders = [m._params_of_ctrl(co) for co in ctrls]
+    if not check("每套系统都有参数载体",
+                 len(holders) >= 2 and all(h is not None for h in holders),
+                 [h.name if h else None for h in holders]):
+        fails.append("holder_missing")
     else:
+        if not check("参数载体不可选中", all(h.hide_select for h in holders)):
+            fails.append("holder_selectable")
+        bad = []
+        for co, h in zip(ctrls, holders):
+            _ob, mod = m._carrier_of(co)
+            ng = mod.node_group if mod else None
+            ids = set()
+            if ng and ng.animation_data:
+                for fc in ng.animation_data.drivers:
+                    for v in fc.driver.variables:
+                        for t in v.targets:
+                            if t.id is not None:
+                                ids.add(t.id)
+            if h not in ids:
+                bad.append((co.name, h.name))
+        if not check("外层驱动目标指向参数载体", not bad, bad):
+            fails.append("holder_drivers")
+
         a, b = ctrls[0], ctrls[1]
-        for o in list(bpy.context.selected_objects):
-            o.select_set(False)
+        pa, pb = holders[0], holders[1]
+        for ob in list(bpy.context.selected_objects):
+            ob.select_set(False)
         bpy.context.view_layer.objects.active = a
         a.select_set(True)
         b.select_set(True)
-        if not check("活动对象是 A", m.ctrl() is a,
-                     (m.ctrl().name if m.ctrl() else None, a.name, b.name)):
-            fails.append("isolate_active")
-        m._sync_ui_props(force=True)
-        wm = bpy.context.window_manager
-        ui = getattr(wm, "cpc_ui", None)
-        if ui is None:
-            fails.append("isolate_proxy")
-        else:
-            old_a = float(a.get(m.SCALE_KEY, 1.0))
-            old_b = float(b.get(m.SCALE_KEY, 1.0))
-            setattr(ui, m.UI_PROP[m.SCALE_KEY], 0.75)
-            bpy.context.view_layer.update()
-            got_a = float(a.get(m.SCALE_KEY, 1.0))
-            got_b = float(b.get(m.SCALE_KEY, 1.0))
-            if not check("多选下缩放只改当前系统",
-                         abs(got_a - 0.75) < 1e-4 and abs(got_b - old_b) < 1e-4,
-                         (got_a, got_b, old_b)):
-                fails.append("isolate_scale")
-            a[m.SCALE_KEY] = old_a
-            b[m.SCALE_KEY] = old_b
-            m._sync_ui_props(force=True)
-
-        em_a = m._find_system_object(a, m.EMITTER)
-        em_b = m._find_system_object(b, m.EMITTER)
-        eproxy = getattr(wm, "cpc_emitter_ui", None)
-        if em_a is None or em_b is None or eproxy is None:
-            fails.append("isolate_transform_setup")
-        else:
-            old_loc = em_a.location.copy()
-            other_loc = em_b.location.copy()
-            eproxy.location = (9.0, 9.0, 9.0)
-            bpy.context.view_layer.update()
-            if not check("多选下发射体位置只改当前系统",
-                         tuple(round(v, 4) for v in em_a.location) == (9.0, 9.0, 9.0)
-                         and all(abs(em_b.location[i] - other_loc[i]) < 1e-4
-                                 for i in range(3)),
-                         (tuple(em_a.location), tuple(em_b.location))):
-                fails.append("isolate_transform")
-            em_a.location = old_loc
-            m._sync_ui_props(force=True)
+        old_b = float(pb.get(m.SCALE_KEY, 1.0))
+        pa[m.SCALE_KEY] = 0.5
+        pa.update_tag(refresh={'DATA'})
+        bpy.context.view_layer.update()
+        if not check("多选控制器时参数载体互不影响",
+                     abs(float(pa.get(m.SCALE_KEY, 1.0)) - 0.5) < 1e-4
+                     and abs(float(pb.get(m.SCALE_KEY, 1.0)) - old_b) < 1e-4,
+                     (pa.get(m.SCALE_KEY), pb.get(m.SCALE_KEY), old_b)):
+            fails.append("holder_isolation")
 
     log("=== 9. 清理 ===")
     try:

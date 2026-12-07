@@ -4,6 +4,21 @@
 
 ---
 
+## cherrivalier_particle_panel v2.5.31（2026-12-07）
+
+**回退代理方案，改为专属参数载体 Object；UI 直接显示工程里真实保存的值。**
+
+- v2.5.30 的 WindowManager 代理被否决：它显示的是镜像值，不是工程真实数据。
+- 新增 `PARAM_粒子参数*` 参数载体 Object（不可选中、不进渲染、随根改名/复制）。
+  参数从 `CTRL_粒子参数*` 迁到它上面，所有驱动目标一并重绑；面板直接
+  `layout.prop(参数载体, '["key"]')`，显示的就是 `.blend` 里保存的值。
+- 驱动只接受 Object 目标（实测 Scene/Collection/NodeTree 均报错），所以参数必须留在 Object 上；
+  参数载体从不被选中，因此不会触发 Blender 的多选批量编辑。
+- 旧工程由 `ensure_param_holder()` 自动迁移；`_ctrl_from_ng()` 支持从参数载体反查控制器。
+- 回归：146 项（新增参数载体存在 / 不可选中 / 驱动目标 / 多选隔离 4 项）
+
+---
+
 ## cherrivalier_particle_panel v2.5.30（2026-12-07）
 
 **修复多选控制器时改一个参数会影响整套系统的所有副本。**

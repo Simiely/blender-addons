@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 28),
+    "version": (2, 5, 29),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -883,8 +883,13 @@ def clear_cache(ctrl_ob=None):
         fix_meta_dirs(mod)
         invalidate_bake_state()
         c = co
-        if c and SIG_KEY in c.keys():
-            c[SIG_KEY] = ""
+        if c:
+            if SIG_KEY in c.keys():
+                c[SIG_KEY] = ""
+            # v2.5.29：清缓存后进度/状态也要归零。
+            # 只清签名会留下「进度：完成 / 100%」但磁盘缓存为 0 的矛盾状态，
+            # 面板的烘焙页显示「未烘焙」、进度框却显示「完成」，容易误判。
+            set_progress(0, 1, "空闲", c)
         return True
     except Exception as ex:
         log("清理失败:", ex)

@@ -1,7 +1,7 @@
 ---
 id: "docs.cherrivalier-guide"
 title: "Cherrivalier 粒子控制台 · 使用方案"
-summary: "v4.8 使用方案：第 0 节为当前面板速查（插件 v2.5.11），第 1 节起为底层节点参考。"
+summary: "v4.9 使用方案：第 0 节为当前面板速查（插件 v2.5.29），第 1 节起为底层节点参考。"
 type: "reference"
 kind: "note"
 status: "active"
@@ -15,16 +15,16 @@ related: []
 
 # Cherrivalier 粒子控制台 · 使用方案
 
-> 版本 v4.8 · 适配 Blender 5.3 · 更新于 2026-12-05
+> 版本 v4.9 · 适配 Blender 5.3 · 更新于 2026-12-07
 > 维护者：Cherrivalier🐟
 >
-> **第 0 节｜当前面板速查（插件 v2.5.11）** —— 日常生产入口，随 Blender 启动自动加载。
+> **第 0 节｜当前面板速查（插件 v2.5.29）** —— 日常生产入口，随 Blender 启动自动加载。
 > **第 1 节起｜底层节点参考** —— 已卸载的 Shimflow 节点库的能力清单与踩坑记录，仅在需要改节点结构时查证。
 > 某个具体工程的调参记录见对应项目交接文档。
 
 ---
 
-## 0. 当前面板速查（插件 v2.5.11）
+## 0. 当前面板速查（插件 v2.5.29）
 
 > 本节是生产入口。参数含义、驱动机制在下面；第 1 节起的节点清单平时不用看。
 
@@ -33,8 +33,8 @@ related: []
 | 项 | 值 |
 |---|---|
 | 插件全名 | Cherrivalier 粒子控制台 |
-| 版本 | **v2.5.11**（适配 Blender 5.3） |
-| 文件 | **单文件** `cherrivalier_particle_panel.py`（约 156 KB） |
+| 版本 | **v2.5.29**（适配 Blender 5.3） |
+| 文件 | **单文件** `cherrivalier_particle_panel.py`（约 214 KB） |
 | 安装位置 | `%APPDATA%\Blender Foundation\Blender\5.3\scripts\addons\` |
 | 依赖 | 纯 Python，**无 .blend 资产包、无第三方插件** |
 
@@ -526,6 +526,7 @@ fx.evaluated_get(dg).modifiers["修改器名"].properties.inputs.Socket_N.value
 
 | 文档 | 插件 | 主要内容 |
 |---|---|---|
+| v4.9 | v2.5.29 | 同步第 0 节版本号与文件大小；清缓存后进度状态归零 |
 | v4.8 | v2.5.11 | 整理本文：重写第 0 节为当前面板速查，旧变更日志压缩为本表 |
 | v4.7 | v2.5.11 | 缓存体积改实测（废掉失真估算，烘前只做定性提示） |
 | v4.6 | v2.5.10 | 未烘焙警告（定帧抖动的根因是模拟未烘焙） |

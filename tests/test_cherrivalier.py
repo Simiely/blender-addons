@@ -1062,6 +1062,22 @@ def run():
     mod.bake_directory = old_dir
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    log("=== 8.12 清缓存后进度状态归零（v2.5.29）===")
+    c = m.ctrl()
+    m.set_progress(10, 10, "完成", c)
+    c[m.SIG_KEY] = "stale"
+    before = m.get_progress(c)
+    if not check("预设进度为完成", before[3] == "完成" and before[0] == 1.0, before):
+        fails.append("progress_setup")
+    m.clear_cache(c)
+    prog, cur, _total, state = m.get_progress(c)
+    if not check("清缓存后状态归零",
+                 state == "空闲" and prog == 0.0 and cur == 0,
+                 (prog, cur, _total, state)):
+        fails.append("progress_reset")
+    if not check("清缓存后签名清空", c.get(m.SIG_KEY) == "", c.get(m.SIG_KEY)):
+        fails.append("sig_reset")
+
     log("=== 9. 清理 ===")
     try:
         m.clear_cache()

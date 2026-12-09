@@ -16,7 +16,7 @@
 | 4 | **SketchUp Importer** | 导入 `.skp` 模型到 Blender。**第三方插件的 5.x 兼容修改版**（上游 fork：[`Simiely/Sketchup_Importer`](https://github.com/Simiely/Sketchup_Importer) ← [`RedHaloStudio/Sketchup_Importer`](https://github.com/RedHaloStudio/Sketchup_Importer)），含 cp37~cp314 多版二进制 | v0.27.0 | 2.80+ | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) ⚠️ **需解压** |
 | 5 | **Import MAX**<br>Import Autodesk MAX | 导入 `.max`（Autodesk 3ds Max）场景：网格 + 材质，第三方插件的 Blender 4.2+ 兼容版 | v1.9.2 | 4.2+ | [`io_scene_max/`](./addons/io_scene_max) ⚠️ **包目录·第三方** |
 | 6 | **AI 联调桥**<br>AI Bridge | 常驻 socket 桥：AI agent（WorkBuddy / 脚本）直连 Blender 执行 Python。**随 Blender 自启、端口可切换、侧栏显示连接/执行状态、操作日志写入文本块**；协议兼容 `blender-tips` 的 `send.py` | v1.1.0 | 4.2+ | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) |
-| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖；选中哪套系统就操作哪套（含副本），方向根内私有、外层大系统共享，原件/副本各自实时重建，整套整理 / 复制 / 逐套启停；v2.5.28 根改名后子项自动跟随（CTRL_粒子参数_集中 / 方向_1_集中…），保存前自动补齐磁盘缓存目录；v2.5.29 清缓存后进度状态归零；v2.5.30 多选控制器时参数只写当前系统；v2.5.31 改用专属参数载体 Object，UI 直接显示工程真实值；v2.5.32 迁移旧关键帧到参数载体；v2.5.33 每套系统独立 Action、副本 UI 范围修正；v2.5.34 定时器不再跑迁移，避免渲染每 0.5 秒刷新；v2.5.35 生成区补齐边界总控与方向锚点共 5 个节点，初始化不再依赖迁移二次补 | v2.5.35 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
+| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖；选中哪套系统就操作哪套（含副本），方向根内私有、外层大系统共享，原件/副本各自实时重建，整套整理 / 复制 / 逐套启停；v2.5.28 根改名后子项自动跟随（CTRL_粒子参数_集中 / 方向_1_集中…），保存前自动补齐磁盘缓存目录；v2.5.29 清缓存后进度状态归零；v2.5.30 多选控制器时参数只写当前系统；v2.5.31 改用专属参数载体 Object，UI 直接显示工程真实值；v2.5.32 迁移旧关键帧到参数载体；v2.5.33 每套系统独立 Action、副本 UI 范围修正；v2.5.34 定时器不再跑迁移，避免渲染每 0.5 秒刷新；v2.5.35 生成区补齐边界总控与方向锚点共 5 个节点，初始化不再依赖迁移二次补；v2.5.36 方向原点改用发射体（删掉「方向锚点」空），面板可直接加方向股 | v2.5.36 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
 
 > **状态说明**：✅ 稳定可用　⚠️ **包目录形态**（SketchUp Importer 需解压；Import MAX 是扩展包目录，
 > 安装方式与单文件插件不同，见下文）
@@ -185,9 +185,10 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
    - **力与速度同向时只变速不成弧**：初速度方向由本物体的**位置**决定、风向由**旋转**决定，
      两者独立；要出弧就把这个空转一下，或直接用径向力（天然会弯）
    - 默认 `0 / 0`（范围 2.0）= 不施力，与原版一致。改完清缓存
-   - **多发射方向**：选中 `CTRL_发射方向` 按 `Ctrl+D` 复制、挪到别处，就是多一股方向
-     （最多 4 股）。粒子出生时**就近认主**，离哪个空近就往哪飞。方向 = 从锚点指向该空，
-     挪动它就改方向。删副本自动退回单股。注意空的位置同时决定方向和"势力范围"，
+   - **多发射方向**：选中 `CTRL_发射方向` → 面板「添加一股方向」（或按 `Ctrl+D` 复制），
+     最多 4 股，满了按钮置灰。粒子出生时**就近认主**，离哪个空近就往哪飞。
+     方向 = **从发射盘指向该空**（发射盘本身就是方向原点，不需要额外的锚点），
+     挪动它就改方向。删掉多余的空自动退回单股。注意空的位置同时决定方向和"势力范围"，
      要对半分就把它俩摆在发射盘两侧
    - **影响范围看得见**：`CTRL_风力范围` / `CTRL_径向范围` 两个线框球挂在发射方向物体下，
      半径实时跟随「范围」参数；选中球也能直接改半径。空物体不进渲染，纯视口提示

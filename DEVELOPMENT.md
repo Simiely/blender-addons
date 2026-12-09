@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.35 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.36 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -177,6 +177,14 @@ blender-addons/
   空物体不进渲染、不参与模拟，纯视口提示。注意**附属物的创建要放在幂等迁移的快速路径之前**，
   否则存量工程永远补不上。
   实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。
+  v2.5.9 起**多发射方向**：每股方向一个箭头空，粒子出生时就近认主 ——
+  `多向.OI/偏移/方向/距离` + 链式 `Compare(LESS_THAN)` + `Switch(VECTOR)`，
+  最多 4 股，只在方向集合变化时整条重建（`多方向_对象` 标记走快速路径）。
+  v2.5.36 起**方向原点 = 发射体**（`CTRL_发射圆盘`），不再单独建 `方向锚点` 空：
+  发射体本来就在系统根下、整体平移时跟着走，省掉一个要手动对位的物体。
+  ⚠️ **空与发射体重合时方向向量为 0**，`normalize` 之后粒子原地不动 ——
+  新建系统把 `方向_1` 放 `(0,0,3)`，迁移时发现重合会自动上移到 +Z 3 米；
+  老工程的锚点若不在发射体位置，删锚点前会把每股方向空等效平移，方向向量保持不变。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；
   菜单路径 文件 → 导入 → Autodesk MAX (.max)。非自研，是 nrgsille 的 io_scene_max v1.9.2 兼容版。

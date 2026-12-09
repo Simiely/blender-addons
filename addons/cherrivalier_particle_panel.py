@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 35),
+    "version": (2, 5, 36),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -2326,68 +2326,156 @@ def duplicate_system(offset=(0.0, 0.0, 0.0)):
 
 
 def ensure_direction_anchor():
-    """把「方向原点」从节点常量改成可移动的 Empty（`方向锚点`）。
+    """方向原点 = 发射体（`CTRL_发射圆盘`）的原点，不再单独建 `方向锚点` 空。
 
-    原实现把原点写成 `合并 XYZ` 的三个常量：方向 = normalize(空位置 − 常量)。
-    **整体平移整个粒子系统时，物体都动了、常量没动 ⇒ 所有方向全变。**
-    改成引用一个空物体后，锚点跟着一起移动，方向保持不变。
+    v2.5.36 起：发射体本来就在系统根下，整体平移/旋转时跟着走，
+    「平移导致方向全变」的问题天然消失，也省掉一个要用户手动对位的空物体。
 
-    幂等：`合并 XYZ` 已接线就直接返回。锚点初始位置取原常量值，迁移后画面不变。
+    老工程若还有 `方向锚点`：先把每股方向按新原点平移（方向向量保持不变），
+    再删掉那个空 —— 画面不变，之后一律以发射体为准。
     """
     c, ng = _tpl_ctrl(), _tpl_ng()
     if not c or not ng:
         return False
-    anchor = ng.nodes.get("合并 XYZ")
-    if anchor is None:
+    merge = ng.nodes.get("合并 XYZ")
+    oi_emitter = ng.nodes.get("物体信息")
+    if merge is None or oi_emitter is None:
         return False
-    if anchor.inputs[0].is_linked:
-        return True  # 已迁移
 
-    xyz = [float(anchor.inputs[i].default_value) for i in range(3)]
-    ob = _find_system_object(c, ANCHOR_NAME)
-    if ob is None and (_root_of_object(c) or getattr(c, "parent", None)) is None:
-        ob = bpy.data.objects.get(ANCHOR_NAME)
-    if ob is None:
-        tmp = "__cpc_new_anchor"
-        ok, msg = add_control('ANCHOR', name=tmp)
-        if not ok:
-            log("方向锚点创建失败:", msg)
-            return False
-        ob = bpy.data.objects.get(tmp)
-        if ob is not None:
-            ob.name = ANCHOR_NAME    # 撞名时 Blender 自动加 .001
-        if ob is None:
-            return False
-        ob.location = xyz
-        ob.empty_display_size = 1.2
+    # 发射体：优先取节点上真实绑定的对象，取不到再按名字兜底
+    try:
+        emitter = oi_emitter.inputs["Object"].default_value
+    except Exception:
+        emitter = None
+    if emitter is None:
+        emitter = _find_system_object(c, EMITTER) or bpy.data.objects.get(EMITTER)
+    if emitter is None:
+        return False
 
     oi = ng.nodes.get("OI_方向锚点")
     if oi is None:
         oi = ng.nodes.new("GeometryNodeObjectInfo")
         oi.name = "OI_方向锚点"
     oi.transform_space = 'RELATIVE'
-    try:
-        oi.inputs["Object"].default_value = ob
-    except Exception as ex:
-        log("方向锚点绑定失败:", ex)
-        return False
     oi.location = (430.0, -1430.0)
+    try:
+        # 注意用 != 而不是 is not：RNA 每次读取 .default_value 都可能给新的
+        # Python wrapper，is 比较会误判成「变了」而反复重写。
+        if oi.inputs["Object"].default_value != emitter:
+            oi.inputs["Object"].default_value = emitter
+    except Exception as ex:
+        log("方向原点绑定发射体失败:", ex)
+        return False
 
     sep = ng.nodes.get("分离方向锚点")
     if sep is None:
         sep = ng.nodes.new("ShaderNodeSeparateXYZ")
         sep.name = "分离方向锚点"
     sep.location = (620.0, -1430.0)
-
     _relink(ng, oi, "Location", sep, 0)
     for i in range(3):
-        _relink(ng, sep, i, anchor, i)
+        _relink(ng, sep, i, merge, i)
+
+    # 老工程的锚点空：平移每股方向保持原方向向量，然后删掉它
+    anchor_ob = _find_system_object(c, ANCHOR_NAME)
+    if anchor_ob is None and (_root_of_object(c) or getattr(c, "parent", None)) is None:
+        anchor_ob = bpy.data.objects.get(ANCHOR_NAME)
+    if anchor_ob is not None and anchor_ob is not emitter:
+        em = emitter.matrix_world.translation
+        an = anchor_ob.matrix_world.translation
+        dx, dy, dz = em.x - an.x, em.y - an.y, em.z - an.z
+        moved = 0
+        if abs(dx) + abs(dy) + abs(dz) > 1e-6:
+            for ob in _direction_objects(c):
+                mw = ob.matrix_world.copy()
+                t = mw.translation
+                mw.translation = (t.x + dx, t.y + dy, t.z + dz)
+                ob.matrix_world = mw
+                moved += 1
+        gone = False
+        try:
+            bpy.data.objects.remove(anchor_ob, do_unlink=True)
+            gone = True
+        except Exception as ex:
+            log("删除旧方向锚点失败:", ex)
+        if gone:
+            log("方向原点改用发射体「%s」%s"
+                % (emitter.name,
+                   ("，已平移 %d 股方向保持原朝向" % moved) if moved else ""))
+
+    # 兜底：方向空与发射体重合 ⇒ 方向向量为 0，normalize 后粒子原地不动。
+    # 老工程把空摆在旧锚点上时很容易踩到，直接上移到 +Z 3 米。
+    et = emitter.matrix_world.translation
+    for ob in _direction_objects(c):
+        t = ob.matrix_world.translation
+        if (t - et).length < 1e-6:
+            mw = ob.matrix_world.copy()
+            mw.translation = (et.x, et.y, et.z + 3.0)
+            ob.matrix_world = mw
+            log("方向「%s」与发射体重合，已上移至 +Z 3 米（否则不产生初速度）"
+                % ob.name)
+
     try:
+        c.update_tag(refresh={'DATA'})
         ng.update_tag()
     except Exception:
         pass
-    log("方向原点已改用「%s」空物体（整体移动不再改方向）" % ANCHOR_NAME)
     return True
+
+
+def add_direction():
+    """新增一股发射方向：复制主方向空（连 DIR_FLAG 一起带走），并错开位置。
+
+    只按「从发射体指向本空」定方向，所以新空必须挪开一点点 ——
+    与发射体重合时方向向量是 0，normalize 之后等于没方向。
+    """
+    c = ctrl()
+    if c is None:
+        return False, "先选中一套粒子系统"
+    dirs = _direction_objects(c)
+    if len(dirs) >= MAX_DIRECTION:
+        return False, "已是 %d 股上限" % MAX_DIRECTION
+    root = _root_of_object(c) or c.parent
+    src = dirs[0] if dirs else None
+
+    if src is not None:
+        new = src.copy()          # Shift+D 同款：自定义属性（DIR_FLAG）一起复制
+        for col in list(src.users_collection):
+            col.objects.link(new)
+    else:
+        ok, msg = add_control('DIRECTION')
+        if not ok:
+            return False, msg
+        new = bpy.data.objects.get(DIR_PREFIX + "新建")
+        if new is not None and root is not None:
+            new.parent = root
+    if new is None:
+        return False, "创建方向失败"
+
+    # 复制会把「主方向」标记一起搬过来，必须摘掉，否则力场中心跟着换对象
+    try:
+        del new[DIR_PRIMARY]
+    except Exception:
+        pass
+    new[DIR_FLAG] = True
+    new.name = "%s%d" % (DIR_PREFIX, len(dirs) + 1)
+
+    mw = new.matrix_world.copy()
+    t = mw.translation
+    mw.translation = (t.x + 2.0, t.y, t.z)
+    new.matrix_world = mw
+
+    try:
+        new.hide_set(False)
+    except Exception:
+        pass
+
+    ensure_multi_direction()
+    try:
+        bpy.context.view_layer.update()
+    except Exception:
+        pass
+    return True, "已添加「%s」（共 %d 股，挪动它即可改方向）" % (new.name, len(dirs) + 1)
 
 
 def ensure_multi_direction():
@@ -4237,17 +4325,23 @@ def build_system():
     dir_primary = DIR_PREFIX + "1"
     for name in (EMITTER, REGION, dir_primary, CTRL_NAME, PARAM_NAME):
         ob = bpy.data.objects.get(name)
+        kind = {EMITTER: "EMITTER", REGION: "REGION",
+                dir_primary: "DIRECTION", CTRL_NAME: "CTRL",
+                PARAM_NAME: "PARAM"}.get(name)
+        created = False
         if ob is None:
-            kind = {EMITTER: "EMITTER", REGION: "REGION",
-                    dir_primary: "DIRECTION", CTRL_NAME: "CTRL",
-                    PARAM_NAME: "PARAM"}.get(name)
             if kind:
                 ok, msg = add_control(kind, name=name)
                 if not ok:
                     return False, msg
                 ob = bpy.data.objects.get(name)
+                created = True
         if ob is None:
             continue
+        # 方向原点就是发射体：新建的方向空必须离开原点，
+        # 否则「空位置 − 发射体」是零向量，normalize 之后粒子完全不飞。
+        if created and name == dir_primary:
+            ob.location = (0.0, 0.0, 3.0)
         for col in list(ob.users_collection):
             try:
                 col.objects.unlink(ob)
@@ -4637,6 +4731,19 @@ class CPC_OT_add(bpy.types.Operator):
     def execute(self, context):
         ok, msg = add_control(self.kind)
         self.report({'INFO'} if ok else {'ERROR'}, msg)
+        return {'FINISHED'} if ok else {'CANCELLED'}
+
+
+class CPC_OT_add_direction(bpy.types.Operator):
+    """添加一股发射方向（复制主方向空并错开位置，方向=从发射体指向它）"""
+    bl_idname = "cpc.add_direction"
+    bl_label = "添加一股方向"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ok, msg = add_direction()
+        self.report({'INFO'} if ok else {'ERROR'}, msg)
+        redraw_ui()
         return {'FINISHED'} if ok else {'CANCELLED'}
 
 
@@ -5075,6 +5182,7 @@ def _page_emitter(layout, ob, c):
     box.label(text="形状")
     box.prop(ob, "scale", text="缩放")
     box.prop(ob, "location", text="位置")
+    box.label(text="它同时是方向原点：所有方向从这里指向各方向空", icon='INFO')
     box = layout.box()
     box.label(text="发射")
     row = box.row(align=True)
@@ -5108,15 +5216,26 @@ def _page_region(layout, ob, c):
 def _page_direction(layout, ob, c):
     layout.label(text="发射方向：%s" % ob.name, icon='EMPTY_ARROWS')
     objs = _direction_objects(c)
-    if len(objs) > 1:
-        layout.label(text="多方向生效中：%d 股，粒子出生时就近认主" % len(objs),
-                     icon='PARTICLES')
-        for o in objs:
-            layout.label(text="  %s%s" % (o.name, "  ← 你选中的这股" if o is ob else ""),
-                         icon='BLANK1')
-        layout.label(text="方向 = 从锚点指向本物体；挪动它就改方向", icon='INFO')
-    else:
-        layout.label(text="想多来几股方向：选中本空 Ctrl+D 复制，挪到别处即可", icon='INFO')
+    box = layout.box()
+    box.label(text="方向股数：%d / %d%s"
+              % (len(objs), MAX_DIRECTION,
+                 "（就近认主，各管一片）" if len(objs) > 1 else ""),
+              icon='PARTICLES' if len(objs) > 1 else 'INFO')
+    for o in objs:
+        row = box.row(align=True)
+        row.label(text="  " + o.name + ("  ← 主方向（力场中心）"
+                                        if o.get(DIR_PRIMARY) else ""),
+                  icon='BLANK1')
+        _select_button(row, o.name)
+    row = box.row(align=True)
+    row.operator("cpc.add_direction", text="添加一股方向", icon='ADD')
+    if len(objs) >= MAX_DIRECTION:
+        row.enabled = False
+        box.label(text="已达 %d 股上限" % MAX_DIRECTION, icon='ERROR')
+    box.label(text="方向 = 从发射体指向本空；挪动空即改方向", icon='INFO')
+    if len(objs) < MAX_DIRECTION:
+        box.label(text="也可选中一股按 Shift+D 复制，效果相同", icon='BLANK1')
+    box.label(text="删掉多余的方向空即退回单股", icon='BLANK1')
     box = layout.box()
     box.prop(ob, "rotation_euler", text="旋转")
     box.prop(ob, "location", text="位置")
@@ -5342,6 +5461,7 @@ _CLASSES = (
            CPC_MT_emit_mode,
            CPC_OT_build_system,
            CPC_OT_add,
+           CPC_OT_add_direction,
            CPC_OT_bind, CPC_OT_select,
            CPC_OT_bake, CPC_OT_clear,
            CPC_OT_sync_system_names,

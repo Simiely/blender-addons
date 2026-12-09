@@ -86,6 +86,17 @@ def run():
     if not check("重复初始化被拒", m.build_system()[0] is False):
         fails.append("idempotent")
 
+    # 后面所有定量测试的前提都是「初速度水平」：方向原点现在是发射体，
+    # 而新建方向空默认在 +Z，垂直初速度会让力场弧线、边界粒子数的基线全变。
+    # 只挪 0.01 米：方向归一化后就是纯 +X，而力场中心仍贴着发射体
+    #（风半径 2.0，挪远了粒子一出生就在力场外，弧线测不出来）。
+    d0 = m._direction_objects()[0]
+    em0 = ng.nodes["物体信息"].inputs["Object"].default_value
+    t0 = em0.matrix_world.translation
+    d0.matrix_world.translation = (t0.x + 0.01, t0.y, t0.z)
+    m.ensure_multi_direction()
+    m.clear_cache()
+
     log("=== 3. socket 校验 ===")
     problems = m.check_sockets()
     if not check("无错位", problems == [], problems):
@@ -293,6 +304,9 @@ def run():
     # 定量用与前期实测一致的 k=5 / 100 帧场景：此时加大杀死强度已经饱和，
     # 正好能验证「内收 / 噪波还能继续多杀」。同时量实例尺寸，因为内收的主要
     # 可见效果是让粒子按 1-u 淡出变小（实例数要到 u≈98 才陡降）。
+    # 初速度归零：边界测试关心的是「区域内缓慢扩散」的基线，水平喷射会在
+    # 100 帧内从侧壁冲出去，粒子数被运动而非裁切决定。
+    p["运动_初速度"] = 0.0
     p["边界_杀死强度"] = 5.0
     p.update_tag(refresh={'DATA'})
 
@@ -341,6 +355,7 @@ def run():
     p[m.INWARD_KEY] = 0.0
     p[m.NOISE_AMP_KEY] = 0.0
     p[m.NOISE_SCALE_KEY] = 5.0
+    p["运动_初速度"] = 1.0     # 恢复水平喷射，供后面的力场弧线测试用
     p.update_tag(refresh={'DATA'})
 
     log("=== 7.6 力场：风力 + 径向力（v2.5.5）===")
@@ -969,7 +984,7 @@ def run():
     m.ensure_system_names()
     names = {o.name for o in bpy.data.objects}
     expect = ["CTRL_粒子参数_集中", "CoreFX_粒子_集中", "CTRL_发射圆盘_集中",
-              "CTRL_显示区域_集中", "GEO_粒子小球_集中", "方向锚点_集中",
+              "CTRL_显示区域_集中", "GEO_粒子小球_集中",
               "CTRL_风力范围_集中", "CTRL_径向范围_集中", "方向_1_集中"]
     missing = [n for n in expect if n not in names]
     if not check("已知角色子项全部跟随根名", not missing, missing):
@@ -1143,6 +1158,67 @@ def run():
                      p2.get("形状_密度")):
             fails.append("anim_cross")
     bpy.context.scene.frame_set(0)
+
+    log("=== 8.15 方向原点=发射体、多方向按钮（v2.5.36）===")
+    # 前面的副本改过名、挪过方向空，这里重建干净场景再测，避免相互污染
+    bpy.ops.wm.read_homefile(use_empty=True)
+    okb, msgb = m.build_system()
+    co_now = m._tpl_ctrl()          # 别用 ctrl()：read_homefile 后它可能是失效旧指针
+    ng_main = m._tpl_ng()
+    if not check("重建空场景系统", okb and co_now is not None and ng_main is not None,
+                 msgb):
+        fails.append("v2536_build")
+    else:
+        m._set_active_ctrl(co_now)
+        em_ob = ng_main.nodes["物体信息"].inputs["Object"].default_value
+        if not check("不再创建「方向锚点」空物体",
+                     bpy.data.objects.get(m.ANCHOR_NAME) is None):
+            fails.append("anchor_gone")
+
+        # 迁移函数本身：清零绑定后跑一次，必须接回发射体
+        oi = ng_main.nodes.get("OI_方向锚点")
+        oi.inputs["Object"].default_value = None
+        ret = m.ensure_direction_anchor()
+        # 用 == 而非 is：RNA 每读一次 .default_value 都可能给新 wrapper
+        if not check("方向原点节点绑到发射体", ret and
+                     oi.inputs["Object"].default_value == em_ob,
+                     getattr(oi.inputs["Object"].default_value, "name", None)):
+            fails.append("anchor_emitter")
+
+        # 兜底：方向空与发射体重合时，必须被挪开（零向量会让粒子原地不动）
+        dirs = m._direction_objects(co_now)
+        base = em_ob.matrix_world.translation
+        dirs[0].matrix_world.translation = (base.x, base.y, base.z)
+        m.ensure_direction_anchor()
+        dvec = m._direction_objects(co_now)[0].matrix_world.translation - base
+        if not check("零向量方向被自动挪开", dvec.length > 1e-6, round(dvec.length, 3)):
+            fails.append("dir_zero_fix")
+        if not check("挪开后朝 +Z", dvec.normalized().z > 0.9,
+                     round(dvec.normalized().z, 3)):
+            fails.append("dir_zero_up")
+
+        ok2, msg2 = m.add_direction()
+        if not check("添加一股方向成功", ok2, msg2):
+            fails.append("add_dir")
+        if not check("识别为 2 股", len(m._direction_objects(co_now)) == 2,
+                     [o.name for o in m._direction_objects(co_now)]):
+            fails.append("add_dir_two")
+        if not check("多方向链已接线",
+                     any(n.name.startswith(m.MD_PREFIX) for n in ng_main.nodes)):
+            fails.append("add_dir_chain")
+        while len(m._direction_objects(co_now)) < m.MAX_DIRECTION:
+            m.add_direction()
+        ok3, msg3 = m.add_direction()
+        if not check("超过 %d 股被拒" % m.MAX_DIRECTION, not ok3, msg3):
+            fails.append("add_dir_cap")
+        for o in m._direction_objects(co_now)[1:]:
+            bpy.data.objects.remove(o, do_unlink=True)
+        m.ensure_multi_direction()
+        if not check("删掉多余方向退回单股",
+                     len(m._direction_objects(co_now)) == 1
+                     and not [n for n in ng_main.nodes
+                              if n.name.startswith(m.MD_PREFIX)]):
+            fails.append("add_dir_revert")
 
     log("=== 9. 清理 ===")
     try:

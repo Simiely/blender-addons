@@ -32,6 +32,10 @@
    历史教训：v2.5.1~v2.5.5 把新迁移塞进 `ensure_emit_scale()`，它就名不副实了
    （名字是"发射缩放"，实际当总入口用），加参数组时容易漏覆盖。
 4. **面板层零 IO**、**生成区勿手改**（重跑 `tools/export_nodes.py`）。
+   重跑后只会剩两处**已知无关 diff**，都不必合入：① `简易粒子系统` 的 OUTPUT socket
+   被排到 INPUT 前（`node.inputs/outputs` 索引不变，纯 review 噪声）；
+   ② 外层 `简易粒子系统` 节点的 `inputs[16] 空气阻力` 初值写成 `0.0`
+   （`apply_damping()` 初始化时本来就会把它写成 0，最终求值一致）。
 
 跑法：`python tests/test_guards.py`（不依赖 Blender）。另有
 `tests/_audit_tangle.py` 做重复度/体量体检，重构前先量。

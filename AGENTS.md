@@ -105,7 +105,8 @@ for f in addons/*.py; do python -m py_compile "$f" && echo "OK $f"; done
 本仓是 L3 活跃仓库：**下一步做什么由 `tasks/` 回答**，不靠对话记忆。
 
 - 任务：`python tools/task.py list | show --id T-… | claim --id T-… --owner <名字> | release --id T-… | done --id T-… --evidence "…"`
-- 自检 `python tools/task.py doctor`；提交前 `python tools/preflight.py --task T-…`
+- 自检 `python tools/task.py doctor`；提交前 `python tools/preflight.py --task T-… --knowledge <knowledge-base>/用户库/知识点`
+  （本仓不内嵌知识库，必须传外部路径；只想跳过索引检查可加 `--no-index`）
 - `tasks/_template.md` 是模板；`tasks/config.json` 的 `release_checks` 只跑全量 `check_repo`
   （本仓是部分历史克隆，不用 `--changed-since`）
 - 跨项目知识点**只引用不复制**：frontmatter 写 `knowledge: [K-0083]`，正文可写 `[[K-0083]]`。

@@ -98,7 +98,7 @@ blender-addons/
 | **对象轴与居中工具**<br>Empty Align Center | [`empty_align_center.py`](./addons/empty_align_center.py) | v1.5.4 | 单文件 | ✅ | 见下 |
 | **网格排序器**<br>Mesh Face Sorter | [`mesh_face_sorter.py`](./addons/mesh_face_sorter.py) | v1.7.0 | 单文件 | ✅ | 见下 |
 | **AI 联调桥**<br>AI Bridge | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) | v1.1.0 | 单文件 | ✅ | 见下 |
-| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.11 | 单文件 | ✅ | 见下 |
+| **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) | v2.5.35 | 单文件 | ✅ | 见下 |
 | **SketchUp Importer** | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) | v0.27.0 | 包目录 | ✅ | 第三方修改版 |
 | **Import MAX**<br>Import Autodesk MAX | [`io_scene_max/`](./addons/io_scene_max) | v1.9.2 | 包目录 | ✅ | 第三方修改版（见下） |
 
@@ -131,10 +131,10 @@ blender-addons/
 - **SketchUp Importer**：导入 `.skp`。官方插件在 Blender 5.x 上的兼容问题已修复，
   包内含 cp37~cp314 多版 `.pyd`。**非自研**，是第三方插件的兼容修改版。
 
-- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（18 项分 7 组，
+- **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（20 项分 7 组，
   单/双列）、阻尼滑块（面板 0–100 映射节点 0–0.005，改后由去抖定时器自动应用）、
-  发射模式菜单、缓存烘焙（体积预估内联 + 超 0.5 GB 二次确认），空文件可一键初始化整套系统。
-  **实现要点**：主体是 167 个几何节点，单文件带不了资产包，所以把节点树翻译成 1446 行
+  发射模式菜单、缓存烘焙（烘前定性确认、烘后按磁盘实测报体积），空文件可一键初始化整套系统。
+  **实现要点**：主体是 172 个几何节点，单文件带不了资产包，所以把节点树翻译成 1473 行
   Python（`tools/export_nodes.py` 生成，位于 `# ==== BEGIN/END GENERATED` 之间），
   初始化时用 `nodes.new()` 重建，与原节点树求值完全等价。
   三个必须记住的坑：① 组节点要先赋 `node_tree` 再设 inputs；② 模拟区必须
@@ -143,7 +143,7 @@ blender-addons/
   结构全对但求值恒 0）。面板 `draw` 零 IO：`is_baked` 先读内存态，探盘只 `scandir`
   首条目并按 mtime 缓存（实测 0.053 ms/次）。
   **出界粒子在实例化前被删**（`区域淡出 < 0.02 → Delete Geometry`），
-  另有「整体放慢」：子组内 SCALE 节点直接缩放每帧位移（滑块 0.02–1.0 + 5 档按钮），
+  另有「整体放慢」：子组内 SCALE 节点直接缩放每帧位移（滑块任意正数 + 5 档按钮），
   实测位移与系数严格线性（`位移 = 1.221 + 1.014 × 系数`，1.22 是发射盘初始分布），
   任意倍率、没有上限 —— v2.3.0 的 fps 方案（上限 1.9x）已移除。
   v2.5.0 起**发射量与位移共用同一个系数**：外层密度驱动表达式 `v * scale`，
@@ -160,7 +160,9 @@ blender-addons/
   `区域淡出 = clamp(1 - k*d - u - a*(2*noise-1), 0, 1)`；
   `u/a` 由 0~100 的面板参数经 driver 表达式 `v / 100` 归一化，随 `1/k` 自动缩放。
   噪波取粒子位置的 3D Noise Texture，`噪波缩放` 驱动它的 Scale 输入。
-  `ensure_boundary_noise()` 幂等迁移挂在统一入口 `ensure_emit_scale()` 上，
+  v2.5.13 再把两路强度拆成**正交总控**：`内收系数 → ×裁切总控 → 内收合成.in1`、
+  `噪波加权 → ×噪波总控 → 内收合成.in0`，两路默认 1.0，画面与 v2.5.11 完全一致。
+  `ensure_boundary_noise()` 幂等迁移挂在统一入口 `ensure_migrations()` 上，
   默认 0/0/5 时附加距离恒为 0，旧工程加载后画面不变。
   实测 k=5 / f100：21734 → 内收 60 = 19536 → 内收 100 = 0 个实例，
   平均尺寸 0.006876 → 0.002879。

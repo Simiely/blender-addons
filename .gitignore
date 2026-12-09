@@ -17,4 +17,4 @@ Thumbs.db
 desktop.ini
 
 # 护栏测试运行产物
-tests/_report_guards.txt
+tests/_report_*.txt

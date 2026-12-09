@@ -11,7 +11,7 @@
 - **单文件 legacy addon**（完整 `bl_info`，不用 `blender_manifest.toml`）
 - 交付路径：`addons/<插件名>.py`，**文件名 = 模块名**（`workbench_quick_render.py` → `workbench_quick_render`）
 - **粒子控制台有「生成区」**：`cherrivalier_particle_panel.py` 里
-  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1446 行是
+  `# ==== BEGIN GENERATED` 与 `# ==== END GENERATED` 之间那 1473 行是
   `tools/export_nodes.py` 的产物，**勿手改**。改了节点树就重跑导出器（只替换这一段）
 - **唯一例外（包目录形态 · 第三方）**：`addons/sketchup_importer.zip` 与 `addons/io_scene_max/` 都是**第三方插件**，
   不适用上面「单文件」两条。`sketchup_importer.zip`（含 cp37~cp314 多版 `.pyd` + `SketchUpAPI.dll`）需 `.gitignore` 里的
@@ -19,7 +19,7 @@
 
 ## 粒子控制台的引用规则（v2.5.8 起，`tests/test_guards.py` 强制）
 
-插件是 3500 行单文件（41% 是生成区），真正的风险不在"代码乱"，在**样板重复**和
+插件是 5400 行单文件（27% 是生成区），真正的风险不在"代码乱"，在**样板重复**和
 **规范只写在注释里**。这四条有自动挡板，改之前先读：
 
 1. **页面取参数只准引用具名常量**（`BOUNDARY_ITEMS` / `FORCE_ITEMS` …）。

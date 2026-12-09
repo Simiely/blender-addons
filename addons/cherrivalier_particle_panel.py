@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Cherrivalier 粒子控制台",
     "author": "Cherrivalier🐟",
-    "version": (2, 5, 34),
+    "version": (2, 5, 35),
     "blender": (5, 3, 0),
     "location": "3D 视图 > 侧边栏 > 粒子",
     "description": "Cherrivalier 粒子控制台：几何节点粒子系统的可视化调参、一键初始化、整体放慢与缓存烘焙",
@@ -1222,14 +1222,6 @@ def ensure_migrations():
         except Exception as ex:
             log("迁移失败:", fn.__name__, ex)
     return True
-
-
-def _relink(ng, a, ai, b, bi):
-    """单输入 socket 的幂等连线：先摘掉旧线再接，避免重复线 / 残留旧路径。"""
-    inp = b.inputs[bi]
-    for l in list(inp.links):
-        ng.links.remove(l)
-    ng.links.new(a.outputs[ai], inp)
 
 
 def ensure_boundary_noise():
@@ -3713,7 +3705,7 @@ def build_nodes():
     ng.links.new(ng.nodes['Instance on Points'].outputs[0], ng.nodes['Switch.002'].inputs[1])
     ng.links.new(ng.nodes['Switch.002'].outputs[0], ng.nodes['Group Output'].inputs[0])
     ng.links.new(ng.nodes['Group Input'].outputs[6], ng.nodes['Switch.002'].inputs[0])
-    # ---- NG_CoreFX（46 节点）----
+    # ---- NG_CoreFX（51 节点）----
     ng = bpy.data.node_groups.new('NG_CoreFX', 'GeometryNodeTree')
     out['NG_CoreFX'] = ng
     s = ng.interface.new_socket('几何数据', in_out='OUTPUT', socket_type='NodeSocketGeometry')
@@ -3765,9 +3757,6 @@ def build_nodes():
     n.name = '合并 XYZ'
     n.location = (-700.0, -350.0)
     n.warning_propagation = 'ALL'
-    n.inputs[0].default_value = -1.2699999809265137
-    n.inputs[1].default_value = 0.8299999833106995
-    n.inputs[2].default_value = -6.599999904632568
     n = ng.nodes.new('ShaderNodeVectorMath')
     n.name = '矢量运算'
     n.location = (-450.0, -150.0)
@@ -3980,20 +3969,19 @@ def build_nodes():
     n.inputs[2].default_value = 0.5
     n = ng.nodes.new('ShaderNodeMath')
     n.name = '内收合成'
-    n.location = (1540.0, -1600.0)
+    n.location = (1980.0, -1600.0)
     n.warning_propagation = 'ALL'
     n.operation = 'ADD'
-    n.inputs[1].default_value = 0.5
     n.inputs[2].default_value = 0.5
     n = ng.nodes.new('ShaderNodeMath')
     n.name = '内收距离'
-    n.location = (1760.0, -1600.0)
+    n.location = (2200.0, -1600.0)
     n.warning_propagation = 'ALL'
     n.operation = 'MULTIPLY'
     n.inputs[2].default_value = 0.5
     n = ng.nodes.new('ShaderNodeMath')
     n.name = '边界距离'
-    n.location = (1980.0, -1450.0)
+    n.location = (2420.0, -1450.0)
     n.warning_propagation = 'ALL'
     n.operation = 'ADD'
     n.inputs[2].default_value = 0.5
@@ -4094,6 +4082,34 @@ def build_nodes():
     n.operation = 'ADD'
     n.inputs[2].default_value = [0.0, 0.0, 0.0]
     n.inputs[3].default_value = 1.0
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '噪波总控'
+    n.location = (1540.0, -1600.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('ShaderNodeValue')
+    n.name = '内收系数'
+    n.location = (1540.0, -1760.0)
+    n.warning_propagation = 'ALL'
+    n = ng.nodes.new('ShaderNodeMath')
+    n.name = '裁切总控'
+    n.location = (1760.0, -1760.0)
+    n.warning_propagation = 'ALL'
+    n.operation = 'MULTIPLY'
+    n.inputs[1].default_value = 1.0
+    n.inputs[2].default_value = 0.5
+    n = ng.nodes.new('GeometryNodeObjectInfo')
+    n.name = 'OI_方向锚点'
+    n.location = (430.0, -1430.0)
+    n.warning_propagation = 'ALL'
+    n.transform_space = 'RELATIVE'
+    n.inputs[1].default_value = False
+    n = ng.nodes.new('ShaderNodeSeparateXYZ')
+    n.name = '分离方向锚点'
+    n.location = (620.0, -1430.0)
+    n.warning_propagation = 'ALL'
     ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['矢量运算'].inputs[0])
     ng.links.new(ng.nodes['合并 XYZ'].outputs[0], ng.nodes['矢量运算'].inputs[1])
     ng.links.new(ng.nodes['矢量运算'].outputs[0], ng.nodes['矢量运算.001'].inputs[0])
@@ -4123,16 +4139,6 @@ def build_nodes():
     ng.links.new(ng.nodes['出界判定'].outputs[0], ng.nodes['删除出界粒子'].inputs[1])
     ng.links.new(ng.nodes['简易粒子系统'].outputs[0], ng.nodes['删除出界粒子'].inputs[0])
     ng.links.new(ng.nodes['删除出界粒子'].outputs[0], ng.nodes['物体实例化'].inputs[0])
-    ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['噪波纹理'].inputs[0])
-    ng.links.new(ng.nodes['噪波纹理'].outputs[0], ng.nodes['噪波展宽'].inputs[0])
-    ng.links.new(ng.nodes['噪波展宽'].outputs[0], ng.nodes['噪波中心'].inputs[0])
-    ng.links.new(ng.nodes['噪波中心'].outputs[0], ng.nodes['噪波加权'].inputs[0])
-    ng.links.new(ng.nodes['噪波加权'].outputs[0], ng.nodes['内收合成'].inputs[0])
-    ng.links.new(ng.nodes['内收合成'].outputs[0], ng.nodes['内收距离'].inputs[0])
-    ng.links.new(ng.nodes['杀死距离'].outputs[0], ng.nodes['内收距离'].inputs[1])
-    ng.links.new(ng.nodes['外部距离'].outputs[0], ng.nodes['边界距离'].inputs[0])
-    ng.links.new(ng.nodes['内收距离'].outputs[0], ng.nodes['边界距离'].inputs[1])
-    ng.links.new(ng.nodes['边界距离'].outputs[0], ng.nodes['区域淡出'].inputs[0])
     ng.links.new(ng.nodes['物体信息.001'].outputs[2], ng.nodes['风向'].inputs[1])
     ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['力径向'].inputs[0])
     ng.links.new(ng.nodes['物体信息.001'].outputs[1], ng.nodes['力径向'].inputs[1])
@@ -4149,6 +4155,23 @@ def build_nodes():
     ng.links.new(ng.nodes['风力'].outputs[0], ng.nodes['力合成'].inputs[0])
     ng.links.new(ng.nodes['径向力'].outputs[0], ng.nodes['力合成'].inputs[1])
     ng.links.new(ng.nodes['力合成'].outputs[0], ng.nodes['简易粒子系统'].inputs[11])
+    ng.links.new(ng.nodes['粒子位置'].outputs[0], ng.nodes['噪波纹理'].inputs[0])
+    ng.links.new(ng.nodes['噪波纹理'].outputs[0], ng.nodes['噪波展宽'].inputs[0])
+    ng.links.new(ng.nodes['噪波展宽'].outputs[0], ng.nodes['噪波中心'].inputs[0])
+    ng.links.new(ng.nodes['噪波中心'].outputs[0], ng.nodes['噪波加权'].inputs[0])
+    ng.links.new(ng.nodes['噪波加权'].outputs[0], ng.nodes['噪波总控'].inputs[0])
+    ng.links.new(ng.nodes['噪波总控'].outputs[0], ng.nodes['内收合成'].inputs[0])
+    ng.links.new(ng.nodes['内收系数'].outputs[0], ng.nodes['裁切总控'].inputs[0])
+    ng.links.new(ng.nodes['裁切总控'].outputs[0], ng.nodes['内收合成'].inputs[1])
+    ng.links.new(ng.nodes['内收合成'].outputs[0], ng.nodes['内收距离'].inputs[0])
+    ng.links.new(ng.nodes['杀死距离'].outputs[0], ng.nodes['内收距离'].inputs[1])
+    ng.links.new(ng.nodes['外部距离'].outputs[0], ng.nodes['边界距离'].inputs[0])
+    ng.links.new(ng.nodes['内收距离'].outputs[0], ng.nodes['边界距离'].inputs[1])
+    ng.links.new(ng.nodes['边界距离'].outputs[0], ng.nodes['区域淡出'].inputs[0])
+    ng.links.new(ng.nodes['OI_方向锚点'].outputs[1], ng.nodes['分离方向锚点'].inputs[0])
+    ng.links.new(ng.nodes['分离方向锚点'].outputs[0], ng.nodes['合并 XYZ'].inputs[0])
+    ng.links.new(ng.nodes['分离方向锚点'].outputs[1], ng.nodes['合并 XYZ'].inputs[1])
+    ng.links.new(ng.nodes['分离方向锚点'].outputs[2], ng.nodes['合并 XYZ'].inputs[2])
     return out
 
 # ==== END GENERATED ====

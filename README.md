@@ -16,7 +16,7 @@
 | 4 | **SketchUp Importer** | 导入 `.skp` 模型到 Blender。**第三方插件的 5.x 兼容修改版**（上游 fork：[`Simiely/Sketchup_Importer`](https://github.com/Simiely/Sketchup_Importer) ← [`RedHaloStudio/Sketchup_Importer`](https://github.com/RedHaloStudio/Sketchup_Importer)），含 cp37~cp314 多版二进制 | v0.27.0 | 2.80+ | [`sketchup_importer.zip`](./addons/sketchup_importer.zip) ⚠️ **需解压** |
 | 5 | **Import MAX**<br>Import Autodesk MAX | 导入 `.max`（Autodesk 3ds Max）场景：网格 + 材质，第三方插件的 Blender 4.2+ 兼容版 | v1.9.2 | 4.2+ | [`io_scene_max/`](./addons/io_scene_max) ⚠️ **包目录·第三方** |
 | 6 | **AI 联调桥**<br>AI Bridge | 常驻 socket 桥：AI agent（WorkBuddy / 脚本）直连 Blender 执行 Python。**随 Blender 自启、端口可切换、侧栏显示连接/执行状态、操作日志写入文本块**；协议兼容 `blender-tips` 的 `send.py` | v1.1.0 | 4.2+ | [`blender_ai_bridge.py`](./addons/blender_ai_bridge.py) |
-| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖；选中哪套系统就操作哪套（含副本），方向根内私有、外层大系统共享，原件/副本各自实时重建，整套整理 / 复制 / 逐套启停；v2.5.28 根改名后子项自动跟随（CTRL_粒子参数_集中 / 方向_1_集中…），保存前自动补齐磁盘缓存目录；v2.5.29 清缓存后进度状态归零；v2.5.30 多选控制器时参数只写当前系统；v2.5.31 改用专属参数载体 Object，UI 直接显示工程真实值；v2.5.32 迁移旧关键帧到参数载体；v2.5.33 每套系统独立 Action、副本 UI 范围修正；v2.5.34 定时器不再跑迁移，避免渲染每 0.5 秒刷新 | v2.5.34 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
+| 7 | **Cherrivalier 粒子控制台**<br>Cherrivalier Particle Console | 几何节点粒子系统的可视化控制台：参数面板 / 阻尼 / 发射模式 / 缓存烘焙 / 整体放慢 / 边界内收与噪波 / 力场弧线与范围可视化；纯代码一键重建整套节点树，无资产包依赖；选中哪套系统就操作哪套（含副本），方向根内私有、外层大系统共享，原件/副本各自实时重建，整套整理 / 复制 / 逐套启停；v2.5.28 根改名后子项自动跟随（CTRL_粒子参数_集中 / 方向_1_集中…），保存前自动补齐磁盘缓存目录；v2.5.29 清缓存后进度状态归零；v2.5.30 多选控制器时参数只写当前系统；v2.5.31 改用专属参数载体 Object，UI 直接显示工程真实值；v2.5.32 迁移旧关键帧到参数载体；v2.5.33 每套系统独立 Action、副本 UI 范围修正；v2.5.34 定时器不再跑迁移，避免渲染每 0.5 秒刷新；v2.5.35 生成区补齐边界总控与方向锚点共 5 个节点，初始化不再依赖迁移二次补 | v2.5.35 | **5.3+** | [`cherrivalier_particle_panel.py`](./addons/cherrivalier_particle_panel.py) |
 
 > **状态说明**：✅ 稳定可用　⚠️ **包目录形态**（SketchUp Importer 需解压；Import MAX 是扩展包目录，
 > 安装方式与单文件插件不同，见下文）
@@ -143,7 +143,7 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
 ### 6. Cherrivalier 粒子控制台（Cherrivalier Particle Console）
 
 **它解决的问题**：粒子系统的参数散在几何节点编辑器里 —— 改密度要点进节点、调阻尼要记
-`0.0005` 这种数、清缓存还得回时间轴。这个面板把 18 个参数、阻尼、发射方式、整体放慢、
+`0.0005` 这种数、清缓存还得回时间轴。这个面板把 20 个参数、阻尼、发射方式、整体放慢、
 边界内收 / 噪波、力场弧线、缓存烘焙收到一个侧栏里，并且**能在一个空文件里从零建出整套系统**（纯代码重建节点树，
 不依赖 `.blend` 资产包或文本块）。
 
@@ -158,8 +158,8 @@ C:\Users\<你的用户名>\AppData\Roaming\Blender Foundation\Blender\<版本号
 
 1. 装好后 3D 视口按 `N` → 侧栏 **「粒子」** → 看到 **`Cherrivalier 粒子`** 即已加载
 2. **空文件起步**：面板顶部会出现「初始化粒子系统」，点一下建出 4 个节点组、粒子载体、
-   6 个控制部件（发射圆盘 / 显示区域 / 发射方向 / 参数控制器 + 两个力场范围球）、20 条参数驱动
-   （19 条外层 + 1 条挂在子组）与实例小球（约 80 ms）
+   6 个控制部件（发射圆盘 / 显示区域 / 发射方向 / 参数控制器 + 两个力场范围球）、22 条参数驱动
+   （21 条外层 + 1 条挂在子组）与实例小球（约 80 ms）
 3. **日常调参**：选中 `CTRL_粒子参数` → 改密度 / 初速度 → **从第 0 帧**播放看效果。
    阻尼改动由去抖定时器自动写入节点并清缓存，不需要手动「应用」
 4. **阻尼**：面板刻度 `0–100`，内部映射到节点 `0–0.005`。`0` 匀速、`10` 约 240 帧减速到 5%、
@@ -231,7 +231,7 @@ blender-addons/
 │   └── export_nodes.py          # 节点树 → Python 代码导出器
 └── tests/             # 无头回归 + 静态护栏
     ├── test_cherrivalier.py     # 粒子控制台 149 项（需 Blender）
-    └── test_guards.py           # 静态护栏 22 项（纯 Python，无需 Blender）
+    └── test_guards.py           # 静态护栏 20 项（纯 Python，无需 Blender）
 ```
 
 ## 文档规范

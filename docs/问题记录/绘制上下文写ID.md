@@ -93,3 +93,5 @@ static bool rna_id_write_error(PointerRNA *ptr, PyObject *key) {
 - 无头模式**测不出**这个问题（`wm.redraw_timer` 在 `-b` 下 `poll()` 失败），
   只能靠静态规则 + 真 GUI 探针（注册临时面板、在它的 `draw` 里调用被测 `draw`、
   再用 `wm.redraw_timer` 强制重绘）
+
+机制与通用判据见 [[K-0084]]；本条只保留本项目的触发条件与症状。

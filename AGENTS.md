@@ -100,6 +100,17 @@ for f in addons/*.py; do python -m py_compile "$f" && echo "OK $f"; done
 同进程内查是假阳性。
 
 
+## 任务系统与知识引用（L3）
+
+本仓是 L3 活跃仓库：**下一步做什么由 `tasks/` 回答**，不靠对话记忆。
+
+- 任务：`python tools/task.py list | show --id T-… | claim --id T-… --owner <名字> | release --id T-… | done --id T-… --evidence "…"`
+- 自检 `python tools/task.py doctor`；提交前 `python tools/preflight.py --task T-…`
+- `tasks/_template.md` 是模板；`tasks/config.json` 的 `release_checks` 只跑全量 `check_repo`
+  （本仓是部分历史克隆，不用 `--changed-since`）
+- 跨项目知识点**只引用不复制**：frontmatter 写 `knowledge: [K-0083]`，正文可写 `[[K-0083]]`。
+  已有映射：K-0083 bl_info 空行 / K-0084 draw 只读 / K-0085 控件分属多 Struct / K-0086 无头有 window
+
 ## 常用命令
 
 ```bash
@@ -125,5 +136,5 @@ blender -b --python tests/test_guards.py
 
 ## 详细规则（按需 @引用）
 
-> 本文件超过 150 词后，把「关键坑」按主题拆到 `rules/` 下，此处只留核心约束 + @引用列表。
+> 本文件超过 150 行后，把「关键坑」按主题拆到 `rules/` 下，此处只留核心约束 + @引用列表。
 > 已拆出 `rules/ai-bridge-and-periodic.md`（联调桥与周期性回调坑）。

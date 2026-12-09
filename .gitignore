@@ -18,3 +18,9 @@ desktop.ini
 
 # 护栏测试运行产物
 tests/_report_*.txt
+
+# 任务系统认领锁（机器本地状态，不进仓）
+tasks/.locks/
+
+# 测试/烘焙在 CWD 落下的模拟缓存（build_system 用 //bakes/particles）
+bakes/

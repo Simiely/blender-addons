@@ -60,35 +60,43 @@ blender-addons/
 ├── AGENTS.md                  # AI / 协作规则与关键坑（顶部有文档基线行）
 ├── DEVELOPMENT.md             # 本文件：仓库说明与索引
 ├── CHANGELOG.md               # 版本变更记录（按插件分节）
+├── llms.txt                   # 生成物：文档索引（generate.py 产出，勿手改）
 ├── .gitignore                 # 含 !addons/sketchup_importer.zip 例外
 ├── addons/                    # 插件本体
 │   ├── workbench_quick_render.py        # 单文件 · 稳定
 │   ├── empty_align_center.py            # 单文件 · 稳定
 │   ├── mesh_face_sorter.py              # 单文件 · 稳定
 │   ├── blender_ai_bridge.py             # 单文件 · AI 联调桥（socket 服务，随 Blender 自启）
+│   ├── cherrivalier_particle_panel.py   # 单文件 · 粒子控制台（含生成区）
 │   ├── sketchup_importer.zip            # 包目录 · 需解压 · 第三方修改版
 │   └── io_scene_max/                   # 包目录 · 第三方（Import MAX，含 blender_manifest.toml）
-├── tests/                     # 无头护栏（blender -b --python tests/xxx.py）
-│   └── test_guards.py         # 静态规则 + 实时预览状态回归
-└── docs/
-    ├── 架构.md                # 工作台快渲的架构说明（数据流 / 分层 / 还原语义）
-    ├── 技术债与重构计划.md     # 审计结论与受控重构记录（v1.6.0 已按此执行）
-    ├── 经验总结.md             # 跨插件的失败模式与做法（现象→根因→做法→判据）
-    ├── 知识总结.md             # 技术事实与不变量（加载 / draw / 外观 / 无头 / 输出）
-    └── 问题记录/              # 一坑一篇
-        ├── 插件扫描不到-bl_info空行.md
-        ├── 预览还原-枚举属性丢失.md
-        ├── 预览预设-快照顺序.md
-        ├── 预览记忆-保存顺序与优先级.md
-        ├── 外观参数-分散在两个Struct上.md
-        ├── 腔体-两组系数预设.md
-        ├── 绘制上下文写ID.md
-        ├── 无头测试-浮点断言.md
-        └── 无头-视口可测性.md
+├── docs/                      # 生长出来的详细文档
+│   ├── _generated/            # 生成物：索引 / 反链 / 坑库（勿手改）
+│   ├── 架构.md                # 工作台快渲的架构说明（数据流 / 分层 / 还原语义）
+│   ├── 使用指南.md            # 6 个插件的上手步骤（由 README 拆出）
+│   ├── 发布与升级路径.md       # Extensions 平台 / 可订阅扩展源两条路线（由本文件拆出）
+│   ├── 仓库关系与来源.md       # 归档仓库与第三方上游（由 README 拆出）
+│   ├── 技术债与重构计划.md     # 审计结论与受控重构记录（v1.6.0 已按此执行）
+│   ├── 经验总结.md             # 跨插件的失败模式与做法（现象→根因→做法→判据）
+│   ├── 知识总结.md             # 技术事实与不变量（加载 / draw / 外观 / 无头 / 输出）
+│   └── 问题记录/              # 一坑一篇（14 篇，frontmatter 带 pitfall 字段）
+├── tasks/                     # L3 任务队列：下一步做什么在这里
+├── rules/                     # AGENTS 拆出的详细规则（@引用）
+├── metrics/                   # 坑库计数（曝光 / 采纳 / 事故 / 误报）
+├── schema/                    # repo-kit 配置与 kit 锁
+├── tools/                     # 维护工具（不参与 Blender 加载）
+│   ├── export_nodes.py        # 节点树 → Python 代码导出器
+│   ├── task.py                # 任务队列（与知识库模板同哈希）
+│   ├── preflight.py           # 任务 / 知识提交前校验
+│   ├── repo-kit/              # 规范校验器（check_repo / generate）
+│   └── update-repo-kit.ps1    # kit 安装与锁校验
+└── tests/                     # 无头护栏（blender -b --python tests/xxx.py）
+    ├── test_cherrivalier.py   # 粒子控制台 159 项
+    └── test_guards.py         # 静态规则 20 项
 ```
 
 `docs/` 与 `rules/` 是**长出来的**，不要提前设计：
-`DEVELOPMENT.md` > 200 行 → `docs/`；`AGENTS.md` > 150 词 → `rules/`。
+`DEVELOPMENT.md` > 200 行 → `docs/`；`AGENTS.md` > 150 行 → `rules/`。
 
 ## 插件清单
 
@@ -132,59 +140,21 @@ blender-addons/
   包内含 cp37~cp314 多版 `.pyd`。**非自研**，是第三方插件的兼容修改版。
 
 - **Cherrivalier 粒子控制台**：几何节点粒子系统的可视化控制台 —— 参数面板（20 项分 7 组，
-  单/双列）、阻尼滑块（面板 0–100 映射节点 0–0.005，改后由去抖定时器自动应用）、
-  发射模式菜单、缓存烘焙（烘前定性确认、烘后按磁盘实测报体积），空文件可一键初始化整套系统。
-  **实现要点**：主体是 172 个几何节点，单文件带不了资产包，所以把节点树翻译成 1473 行
+  单/双列）、阻尼滑块（0–100 映射 0–0.005，去抖后自动写入并清缓存）、发射模式菜单、
+  缓存烘焙（烘前定性确认、烘后按磁盘实测报体积），空文件可一键初始化整套系统（约 80 ms）。
+  **实现要点**：主体 172 个几何节点，单文件带不了资产包，所以把节点树翻译成 1473 行
   Python（`tools/export_nodes.py` 生成，位于 `# ==== BEGIN/END GENERATED` 之间），
-  初始化时用 `nodes.new()` 重建，与原节点树求值完全等价。
-  三个必须记住的坑：① 组节点要先赋 `node_tree` 再设 inputs；② 模拟区必须
-  `pair_with_output()`；③ **枚举属性不能按 RNA 默认值过滤**（`Switch.input_type`
-  的 RNA 默认是 `GEOMETRY`、实际 new 出来是 `FLOAT`，跳过会静默退化 ——
-  结构全对但求值恒 0）。面板 `draw` 零 IO：`is_baked` 先读内存态，探盘只 `scandir`
-  首条目并按 mtime 缓存（实测 0.053 ms/次）。
-  **出界粒子在实例化前被删**（`区域淡出 < 0.02 → Delete Geometry`），
-  另有「整体放慢」：子组内 SCALE 节点直接缩放每帧位移（滑块任意正数 + 5 档按钮），
-  实测位移与系数严格线性（`位移 = 1.221 + 1.014 × 系数`，1.22 是发射盘初始分布），
-  任意倍率、没有上限 —— v2.3.0 的 fps 方案（上限 1.9x）已移除。
-  v2.5.0 起**发射量与位移共用同一个系数**：外层密度驱动表达式 `v * scale`，
-  `scale` 作为第二个 `SINGLE_PROP` 变量绑到 `["运动_时间缩放"]`，
-  否则粒子走得慢却照常出生会堆积；实测 0.1 / 0.02 档 f30 实例数
-  正好是 1.0 档的 0.100 / 0.020 倍。旧工程由幂等的 `ensure_emit_scale()`
-  在 `register()` / `load_post` / 定时器 / 设系数时自动补变量，不用重建系统。
-  v2.5.1 起系数**任意正数**（操作符去掉 min/max，只挡 ≤0），`ensure_scale_ui()`
-  补自定义属性 UI 元数据让滑块可拖；实测 0.01–4× 严格线性，10× 起因出界删除偏离。
-  给现有节点组加参数**别往 interface 中间插 socket**（驱动索引会全错位），
-  用独立 Value 节点 + driver。
-  v2.5.4 起**边界可内收 + 噪波化**：在 `外部距离 → 区域淡出.Value` 之间插 7 个节点，
-  把 Value 换成 `外部距离 + (内收 + 噪波) × 杀死距离`，即
-  `区域淡出 = clamp(1 - k*d - u - a*(2*noise-1), 0, 1)`；
-  `u/a` 由 0~100 的面板参数经 driver 表达式 `v / 100` 归一化，随 `1/k` 自动缩放。
-  噪波取粒子位置的 3D Noise Texture，`噪波缩放` 驱动它的 Scale 输入。
-  v2.5.13 再把两路强度拆成**正交总控**：`内收系数 → ×裁切总控 → 内收合成.in1`、
-  `噪波加权 → ×噪波总控 → 内收合成.in0`，两路默认 1.0，画面与 v2.5.11 完全一致。
-  `ensure_boundary_noise()` 幂等迁移挂在统一入口 `ensure_migrations()` 上，
-  默认 0/0/5 时附加距离恒为 0，旧工程加载后画面不变。
-  实测 k=5 / f100：21734 → 内收 60 = 19536 → 内收 100 = 0 个实例，
-  平均尺寸 0.006876 → 0.002879。
-  v2.5.5 起**轨迹可画弧线**：`简易粒子系统` 上一直空着的 `加速度矢量（累积）`
-  每帧 `A += a·dt` 再累加进位置 ⇒ 天然二次增长。新增 11 个节点把两股力合成后喂给它 ——
-  风力沿 `CTRL_发射方向` 旋转的 +Z，径向力以该物体位置为中心（正推/负吸），
-  各自带「强度 + 影响范围」（SMOOTHSTEP 距离衰减）。
-  注意**力与速度同向时只变速不成弧**：风向取旋转、初速度取位置，是两套独立的量。
-  实测 f30：原状 meanZ 二阶差分 0.00093（直线），开风力后 0.05720（61 倍）。
-  v2.5.6 起**影响范围可视化**：`CTRL_风力范围` / `CTRL_径向范围` 两个球形 Empty，
-  `empty_display_size` 挂 driver 跟随范围参数、父级挂在 `CTRL_发射方向` 下自动跟随中心。
-  空物体不进渲染、不参与模拟，纯视口提示。注意**附属物的创建要放在幂等迁移的快速路径之前**，
-  否则存量工程永远补不上。
-  实例数 100 帧后收敛在 2.9 万，而非线性增长到 31 万（峰值 -91%）。
-  v2.5.9 起**多发射方向**：每股方向一个箭头空，粒子出生时就近认主 ——
-  `多向.OI/偏移/方向/距离` + 链式 `Compare(LESS_THAN)` + `Switch(VECTOR)`，
-  最多 4 股，只在方向集合变化时整条重建（`多方向_对象` 标记走快速路径）。
-  v2.5.36 起**方向原点 = 发射体**（`CTRL_发射圆盘`），不再单独建 `方向锚点` 空：
-  发射体本来就在系统根下、整体平移时跟着走，省掉一个要手动对位的物体。
-  ⚠️ **空与发射体重合时方向向量为 0**，`normalize` 之后粒子原地不动 ——
-  新建系统把 `方向_1` 放 `(0,0,3)`，迁移时发现重合会自动上移到 +Z 3 米；
-  老工程的锚点若不在发射体位置，删锚点前会把每股方向空等效平移，方向向量保持不变。
+  初始化时用 `nodes.new()` 重建，与原节点树求值等价。三个必须记住的坑：
+  ① 组节点先赋 `node_tree` 再设 inputs；② 模拟区必须 `pair_with_output()`；
+  ③ 枚举属性不能按 RNA 默认值过滤（`Switch.input_type` 的 RNA 默认是 `GEOMETRY`、
+  实际 new 出来是 `FLOAT`，跳过会静默退化成恒 0）。面板 `draw` 零 IO。
+  **边界**：`区域淡出 = clamp(1 - k·d - u - a·(2·noise-1), 0, 1)`，`u/a` 由 0~100 的
+  面板值经 `v/100` 归一化、随 `1/k` 自动缩放；v2.5.13 起「裁切 / 噪波」两路总控严格正交。
+  **力场**：风力沿方向空**旋转**的 +Z、径向力以空**位置**为中心，各自带范围与 SMOOTHSTEP 衰减；
+  力与速度同向时只变速不成弧。**多方向**：每股一个箭头空、粒子出生就近认主（≤4 股，
+  `Compare(LESS_THAN)` + `Switch(VECTOR)` 链）；v2.5.36 起方向原点 = 发射体，
+  零向量会被自动上移 +Z 3 米。
+  各版本的行为变更与实测量值见 [`CHANGELOG.md`](./CHANGELOG.md) 的 v2.5.x 各节。
 
 - **Import MAX**（第三方）：导入 `.max`（Autodesk 3ds Max）场景，含网格与材质；
   菜单路径 文件 → 导入 → Autodesk MAX (.max)。非自研，是 nrgsille 的 io_scene_max v1.9.2 兼容版。
@@ -223,39 +193,7 @@ blender-addons/
 | 约定 / 坑变化 | `AGENTS.md` 更新，或新增 `rules/` 文件 |
 | 任何提交后 | 更新 `AGENTS.md` 顶部的**文档基线行**（日期 + 新 commit hash） |
 
-## 升级路径：想上 Extensions 平台 / 想要「订阅式自动更新」
+## 升级路径
 
-当前是 **legacy 单文件**形态，下面两条路线都需要先把插件改成
-`addons/<插件名>/` 目录形式：
-
-```
-addons/workbench_quick_render/
-├── __init__.py
-└── blender_manifest.toml
-```
-
-`blender_manifest.toml` 必填字段（官方 schema `1.0.0`）：
-`schema_version` / `id` / `version` / `name` / `tagline` / `maintainer` / `type` /
-`blender_version_min` / `license`。
-
-### 路线 A：打包成 zip 上官方 Extensions 平台
-
-```bash
-blender --command extension build --source-dir addons/workbench_quick_render --output-dir build
-blender --command extension validate addons/workbench_quick_render
-```
-
-产出 `{id}-{version}.zip`，用户在「从磁盘安装」里选 zip 即可。
-
-### 路线 B：自建可订阅扩展源（一个 URL 订阅全部插件）
-
-1. 每个插件 build 成 zip，随 Release 发布（或用 CI 自动 build）
-2. 把所有 zip 放进一个静态托管目录，生成索引：
-   ```bash
-   blender --command extension server-generate --repo-dir repo --html
-   ```
-   产出 `index.json`（Blender 靠它识别仓库）
-3. 用户：偏好设置 → 扩展 → 添加远程仓库 → 填 `index.json` 的地址
-   → 之后所有插件**自动收到更新**
-
-代价：多一套 CI 与 Release 流程。**当前不做**，等插件数量与更新频率上来再说。
+当前是 **legacy 单文件**形态；转成 `addons/<插件名>/` 目录形态后可上官方 Extensions 平台
+或自建可订阅扩展源，manifest 字段、构建命令与取舍见 [`docs/发布与升级路径.md`](./docs/发布与升级路径.md)。

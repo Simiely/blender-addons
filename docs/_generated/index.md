@@ -18,12 +18,19 @@ related: []
 
 ## 按 type
 
+### tutorial
+
+| 页面 | kind | status | owner | tier | source |
+|---|---|---|---|---|---|
+| [插件使用指南](../使用指南.md) | note | active | @simiely | normal | `README.md` |
+
 ### reference
 
 | 页面 | kind | status | owner | tier | source |
 |---|---|---|---|---|---|
 | [Cherrivalier 粒子控制台 · 使用方案](../Cherrivalier粒子控制台使用方案.md) | note | active | @simiely | normal | `addons/cherrivalier_particle_panel.py` |
 | [知识总结 · Blender 插件技术事实与不变量](../知识总结.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
+| [仓库关系与第三方来源](../仓库关系与来源.md) | note | active | @simiely | normal | `README.md` |
 
 ### explanation
 
@@ -31,6 +38,7 @@ related: []
 |---|---|---|---|---|---|
 | [架构说明 · 工作台快渲](../架构.md) | note | active | @simiely | normal | `addons/workbench_quick_render.py` |
 | [经验总结 · Blender 插件失败模式与做法](../经验总结.md) | note | active | @simiely | normal | `CHANGELOG.md` |
+| [发布与升级路径](../发布与升级路径.md) | decision | active | @simiely | normal | `DEVELOPMENT.md` |
 
 ## Reports
 
@@ -65,7 +73,10 @@ related: []
 | `docs.cherrivalier-guide` | [Cherrivalier 粒子控制台 · 使用方案](../Cherrivalier粒子控制台使用方案.md) | reference | note | active |
 | `docs.experience-summary` | [经验总结 · Blender 插件失败模式与做法](../经验总结.md) | explanation | note | active |
 | `docs.knowledge-summary` | [知识总结 · Blender 插件技术事实与不变量](../知识总结.md) | reference | note | active |
+| `docs.release-paths` | [发布与升级路径](../发布与升级路径.md) | explanation | decision | active |
+| `docs.repo-relations` | [仓库关系与第三方来源](../仓库关系与来源.md) | reference | note | active |
 | `docs.tech-debt` | [技术债与重构计划 · workbench_quick_render](../技术债与重构计划.md) | explanation | report | active |
+| `docs.usage-guide` | [插件使用指南](../使用指南.md) | tutorial | note | active |
 | `pitfall.bl-info-blank-line` | [插件装好了，偏好设置里却找不到](../问题记录/插件扫描不到-bl_info空行.md) | explanation | pitfall | resolved |
 | `pitfall.cavity-preset-groups` | [换了 cavity 类型，预设值就跳回旧数字](../问题记录/腔体-两组系数预设.md) | explanation | pitfall | resolved |
 | `pitfall.draw-write-id` | [面板 draw 里写场景属性，每次重绘刷一条 AttributeError](../问题记录/绘制上下文写ID.md) | explanation | pitfall | resolved |
